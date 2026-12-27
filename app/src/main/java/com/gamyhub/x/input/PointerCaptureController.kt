@@ -2,7 +2,7 @@ package com.gamyhub.x.input
 
 import android.os.Handler
 import android.os.Looper
-import android.view.InputDevice
+import android.os.SystemClock
 import android.view.MotionEvent
 import com.gamyhub.x.data.AimMode
 import com.gamyhub.x.data.MappingWidget
@@ -12,11 +12,11 @@ import com.gamyhub.x.util.AppLogger
 import kotlin.math.abs
 
 /**
- * Contrôleur avancé de PointerCapture pour touchpad de PC portable et souris.
+ * Contrôleur PointerCapture unifié (v1.6).
  *
- * - Mode RELATIF (défaut) : utilise AXIS_RELATIVE_X / AXIS_RELATIVE_Y (ou delta entre deux positions
- *   si le touchpad/système n'émet pas AXIS_RELATIVE) avec réinitialisation infinie du doigt virtuel.
- * - Mode DIRECT / ABSOLU : suivi direct des coordonnées X/Y sans réinitialisation.
+ * Injecte TOUT (Aim caméra = Slot 0, Tir principal LMB = Slot 1, Tir secondaire = Slot 8)
+ * sur le MÊME canal TouchBackend que le D-Pad et le clavier (Slot 2..7),
+ * garantissant la coordination multi-touch complète dans les jeux.
  */
 class PointerCaptureController(
     private val backendProvider: () -> TouchBackend?,
@@ -37,7 +37,7 @@ class PointerCaptureController(
     private var smoothedDx = 0f
     private var smoothedDy = 0f
 
-    // Fallback delta quand PointerCapture n'est pas actif sur un touchpad/Bliss OS
+    // Mémoire pour fallback delta si AXIS_RELATIVE n'est pas renseigné
     private var hasLastRawPos = false
     private var lastRawX = 0f
     private var lastRawY = 0f
@@ -45,7 +45,6 @@ class PointerCaptureController(
     private var primaryFireDown = false
     private var secondaryFireDown = false
 
-    // Alternatives touchpad pour le tir secondaire / zoom
     private var lastTapUpTimeMs = 0L
     private var longHoldTriggered = false
     private var longHoldRunnable: Runnable? = null
@@ -80,10 +79,10 @@ class PointerCaptureController(
         val w = screenWidthProvider().toFloat()
         val h = screenHeightProvider().toFloat()
 
-        // Gestion boutons souris / touchpad (clic gauche = tir principal, droit/alternatif = zoom)
+        // 1. Boutons souris / touchpad (LMB = Tir principal Slot 1, RMB = Tir secondaire Slot 8)
         when (event.actionMasked) {
             MotionEvent.ACTION_BUTTON_PRESS -> {
-                if (event.actionButton == MotionEvent.BUTTON_PRIMARY) {
+                if (event.actionButton == MotionEvent.BUTTON_PRIMARY || event.actionButton == 0) {
                     handlePrimaryPress(event, aimWidget, primaryFireWidget, backend, w, h)
                     return true
                 }
@@ -93,7 +92,7 @@ class PointerCaptureController(
                 }
             }
             MotionEvent.ACTION_BUTTON_RELEASE -> {
-                if (event.actionButton == MotionEvent.BUTTON_PRIMARY) {
+                if (event.actionButton == MotionEvent.BUTTON_PRIMARY || event.actionButton == 0) {
                     handlePrimaryRelease(backend)
                     return true
                 }
@@ -103,39 +102,41 @@ class PointerCaptureController(
                 }
             }
             MotionEvent.ACTION_DOWN -> {
-                if ((event.buttonState and MotionEvent.BUTTON_PRIMARY) != 0 || !isCapturedEvent) {
+                // Capture fiable du clic gauche même si buttonState vaut 0 en mode capturé
+                val isSecondary = (event.buttonState and MotionEvent.BUTTON_SECONDARY) != 0
+                if (isSecondary) {
+                    triggerSecondaryDown(aimWidget, backend, w, h)
+                } else {
                     handlePrimaryPress(event, aimWidget, primaryFireWidget, backend, w, h)
-                    lastRawX = event.rawX
-                    lastRawY = event.rawY
-                    hasLastRawPos = true
-                    return true
                 }
+                lastRawX = event.rawX
+                lastRawY = event.rawY
+                hasLastRawPos = true
+                return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 hasLastRawPos = false
-                if (primaryFireDown) {
-                    handlePrimaryRelease(backend)
-                }
+                if (primaryFireDown) handlePrimaryRelease(backend)
+                if (secondaryFireDown && !longHoldTriggered) triggerSecondaryUp(backend)
                 return true
             }
         }
 
-        val isMove = (event.source and InputDevice.SOURCE_MOUSE_RELATIVE) != 0 ||
-            event.actionMasked == MotionEvent.ACTION_MOVE ||
-            event.actionMasked == MotionEvent.ACTION_HOVER_MOVE
-
-        if (!isMove) return false
+        // 2. Déplacement caméra (Slot 0 sur le même backend que D-Pad / clavier)
+        val action = event.actionMasked
+        if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_HOVER_MOVE) {
+            return false
+        }
 
         val cfg = aimWidget.aimConfig
         var rawDx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
         var rawDy = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
 
         if (rawDx == 0f && rawDy == 0f) {
-            if (isCapturedEvent && (event.source and InputDevice.SOURCE_MOUSE_RELATIVE) != 0) {
+            if (isCapturedEvent && (event.x != 0f || event.y != 0f)) {
                 rawDx = event.x
                 rawDy = event.y
             } else {
-                // Fallback pour événements hover / drag non capturés : calcule un vrai delta relatif
                 val curX = event.rawX
                 val curY = event.rawY
                 if (!hasLastRawPos) {
@@ -154,12 +155,9 @@ class PointerCaptureController(
         // Zone morte anti-tremblement
         if (abs(rawDx) < cfg.deadzone) rawDx = 0f
         if (abs(rawDy) < cfg.deadzone) rawDy = 0f
+        if (rawDx == 0f && rawDy == 0f) return true
 
-        if (rawDx == 0f && rawDy == 0f) {
-            return true
-        }
-
-        // Lissage exponentiel ajustable
+        // Lissage exponentiel
         val alpha = (1f - cfg.smoothing.coerceIn(0f, 0.92f))
         smoothedDx += (rawDx - smoothedDx) * alpha
         smoothedDy += (rawDy - smoothedDy) * alpha
@@ -222,6 +220,7 @@ class PointerCaptureController(
         val fx = (primaryFireWidget?.x ?: 0.84f) * w
         val fy = (primaryFireWidget?.y ?: 0.74f) * h
         primaryFireDown = backend.touchDown(SLOT_PRIMARY_FIRE, fx, fy)
+        AppLogger.i("Aim", "LMB down -> slot=$SLOT_PRIMARY_FIRE (${fx.toInt()},${fy.toInt()}) ok=$primaryFireDown")
 
         if (aimWidget.secondaryFireMode == SecondaryFireMode.LONG_HOLD) {
             longHoldTriggered = false
@@ -238,7 +237,7 @@ class PointerCaptureController(
 
     private fun handlePrimaryRelease(backend: TouchBackend) {
         cancelLongHold()
-        lastTapUpTimeMs = android.os.SystemClock.uptimeMillis()
+        lastTapUpTimeMs = SystemClock.uptimeMillis()
         if (primaryFireDown) {
             backend.touchUp(SLOT_PRIMARY_FIRE)
             primaryFireDown = false

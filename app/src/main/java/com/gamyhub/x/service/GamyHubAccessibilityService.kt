@@ -2,11 +2,18 @@ package com.gamyhub.x.service
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
-import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import com.gamyhub.x.GamyHubApp
 import com.gamyhub.x.util.AppLogger
 
+/**
+ * Service d'Accessibilité dédié au fallback tactile (dispatchGesture)
+ * et à la détection automatique des jeux lancés manuellement.
+ *
+ * Note v1.6 : l'écoute clavier est centralisée dans un seul canal unique
+ * (captureHostView.dispatchKeyEvent, comme en v1.0) pour éviter tout doublon
+ * ou conflit sur le D-Pad.
+ */
 class GamyHubAccessibilityService : AccessibilityService() {
 
     companion object {
@@ -20,22 +27,7 @@ class GamyHubAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        AppLogger.i("A11y", "AccessibilityService connected (key filtering ENABLED)")
-    }
-
-    /**
-     * Intercepte globalement toutes les touches physiques (clavier/manette)
-     * même lorsque le jeu est au premier plan et possède le focus.
-     * Retourner true empêche la touche de fuiter vers le jeu.
-     */
-    override fun onKeyEvent(event: KeyEvent?): Boolean {
-        if (event == null) return false
-        val router = FloatingOverlayService.activeInputRouter ?: return false
-        val handled = router.onKeyEvent(event)
-        if (handled) {
-            return true
-        }
-        return super.onKeyEvent(event)
+        AppLogger.i("A11y", "AccessibilityService connected (single keyboard channel mode)")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

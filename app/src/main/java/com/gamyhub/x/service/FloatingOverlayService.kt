@@ -51,9 +51,6 @@ class FloatingOverlayService : Service() {
         private const val CHANNEL_ID = "gamyhub_overlay_channel"
         private const val NOTIF_ID = 1001
 
-        @Volatile
-        var activeInputRouter: InputRouter? = null
-            private set
     }
 
     private lateinit var app: GamyHubApp
@@ -99,7 +96,6 @@ class FloatingOverlayService : Service() {
             onOverlayToggleRequested = { toggleEditorOverlay() },
             onPauseToggleRequested = { togglePauseMode() }
         )
-        activeInputRouter = inputRouter
 
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification())
@@ -107,14 +103,6 @@ class FloatingOverlayService : Service() {
         val (w, h) = app.backendManager.getScreenMetrics()
         val ok = app.backendManager.startActiveBackend(w, h)
         AppLogger.i("Overlay", "Service started, backendReady=$ok (${w}x${h})")
-        if (GamyHubAccessibilityService.instance == null) {
-            AppLogger.w("Overlay", "AccessibilityService is OFF: global keyboard capture requires enabling GamyHub X in Accessibility Settings!")
-            Toast.makeText(
-                this,
-                "Activez GamyHub X dans Accessibilité pour capter le clavier en jeu !",
-                Toast.LENGTH_LONG
-            ).show()
-        }
 
         val initial = app.profileRepository.getById(app.settings.activeProfileId)
             ?: app.profileRepository.getAll().firstOrNull()
@@ -487,7 +475,7 @@ class FloatingOverlayService : Service() {
         }
 
         toolbar.addView(makeBarBtn("+ Tap") {
-            profile.widgets.add(MappingWidget(type = WidgetType.TAP, label = "Tap", keyCode = KeyEvent.KEYCODE_E))
+            profile.widgets.add(MappingWidget(type = WidgetType.TAP, label = "Tap", keyCode = KeyEvent.KEYCODE_UNKNOWN))
             rebuildEditorOverlay()
         })
         toolbar.addView(makeBarBtn("+ D-Pad") {
@@ -503,7 +491,7 @@ class FloatingOverlayService : Service() {
                 MappingWidget(
                     type = WidgetType.SWIPE,
                     label = "Swipe",
-                    keyCode = KeyEvent.KEYCODE_Q,
+                    keyCode = KeyEvent.KEYCODE_UNKNOWN,
                     swipeDirection = SwipeDirection.RIGHT,
                     swipeDistance = 0.22f
                 )
@@ -511,7 +499,7 @@ class FloatingOverlayService : Service() {
             rebuildEditorOverlay()
         })
         toolbar.addView(makeBarBtn("+ Turbo") {
-            profile.widgets.add(MappingWidget(type = WidgetType.MACRO_TURBO, label = "Turbo", keyCode = KeyEvent.KEYCODE_F))
+            profile.widgets.add(MappingWidget(type = WidgetType.MACRO_TURBO, label = "Turbo", keyCode = KeyEvent.KEYCODE_UNKNOWN))
             rebuildEditorOverlay()
         })
         toolbar.addView(makeBarBtn("Raccourcis", "#353B4E") {
@@ -521,10 +509,24 @@ class FloatingOverlayService : Service() {
             hideEditorOverlay()
             togglePauseMode()
         })
-        toolbar.addView(makeBarBtn(if (aimModeActive) "AIM: ON" else "AIM: OFF", "#007A63") {
-            hideEditorOverlay()
-            toggleAimMode()
-        })
+        val hasAimShortcut = profile.toggleAimKeyCode != KeyEvent.KEYCODE_UNKNOWN
+        val aimBtnLabel = when {
+            !hasAimShortcut -> "AIM (assigner raccourci)"
+            aimModeActive -> "AIM: ON (${keyName(profile.toggleAimKeyCode)})"
+            else -> "AIM: OFF (${keyName(profile.toggleAimKeyCode)})"
+        }
+        val aimBtn = makeBarBtn(aimBtnLabel, if (hasAimShortcut) "#007A63" else "#3A3F4B") {
+            if (!hasAimShortcut) {
+                Toast.makeText(this, "Assignez d'abord une touche Toggle Aim dans Raccourcis", Toast.LENGTH_SHORT).show()
+            } else {
+                hideEditorOverlay()
+                toggleAimMode()
+            }
+        }.apply {
+            isEnabled = hasAimShortcut
+            alpha = if (hasAimShortcut) 1.0f else 0.45f
+        }
+        toolbar.addView(aimBtn)
         toolbar.addView(makeBarBtn("Save & Close", "#00D4AA") {
             app.profileRepository.upsert(profile)
             hideEditorOverlay()
@@ -658,10 +660,12 @@ class FloatingOverlayService : Service() {
                 setTextColor(Color.parseColor("#9BA3B4"))
                 setPadding(0, 12, 0, 4)
             })
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val btn = Button(this).apply {
-                text = "Touche : ${keyName(current)} (Cliquer pour changer)"
+                text = "Touche : ${keyName(current)} (Changer)"
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.parseColor("#222631"))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
                     promptKeyCapture(label) { code ->
                         onBound(code)
@@ -669,7 +673,18 @@ class FloatingOverlayService : Service() {
                     }
                 }
             }
-            container.addView(btn)
+            val clearBtn = Button(this).apply {
+                text = "Effacer"
+                setTextColor(Color.parseColor("#FF5A65"))
+                setBackgroundColor(Color.parseColor("#222631"))
+                setOnClickListener {
+                    onBound(KeyEvent.KEYCODE_UNKNOWN)
+                    btn.text = "Touche : ?"
+                }
+            }
+            row.addView(btn)
+            row.addView(clearBtn)
+            container.addView(row)
         }
 
         addShortcutRow("Toggle Aim (Caméra libre)", profile.toggleAimKeyCode) {
@@ -688,6 +703,7 @@ class FloatingOverlayService : Service() {
             .setPositiveButton("Enregistrer") { _, _ ->
                 app.profileRepository.upsert(profile)
                 Toast.makeText(this, "Raccourcis enregistrés", Toast.LENGTH_SHORT).show()
+                if (editorVisible) rebuildEditorOverlay()
             }
             .create()
         dlg.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
@@ -970,7 +986,6 @@ class FloatingOverlayService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(usagePollRunnable)
-        activeInputRouter = null
         inputRouter.releaseAll()
         app.backendManager.stop()
         hideEditorOverlay()
