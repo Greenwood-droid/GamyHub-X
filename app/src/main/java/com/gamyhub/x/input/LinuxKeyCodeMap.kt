@@ -1,0 +1,95 @@
+package com.gamyhub.x.input
+
+import android.util.SparseIntArray
+import android.view.KeyEvent
+
+/**
+ * Table de correspondance rapide Linux evdev (input-event-codes.h) -> Android KeyEvent.KEYCODE_*.
+ * Permet d'associer les événements bruts /dev/input/event* directement aux profils utilisateur.
+ */
+object LinuxKeyCodeMap {
+    const val BTN_LEFT = 0x110
+    const val BTN_RIGHT = 0x111
+    const val BTN_MIDDLE = 0x112
+
+    private val map = SparseIntArray().apply {
+        put(1, KeyEvent.KEYCODE_ESCAPE)
+        put(2, KeyEvent.KEYCODE_1)
+        put(3, KeyEvent.KEYCODE_2)
+        put(4, KeyEvent.KEYCODE_3)
+        put(5, KeyEvent.KEYCODE_4)
+        put(6, KeyEvent.KEYCODE_5)
+        put(7, KeyEvent.KEYCODE_6)
+        put(8, KeyEvent.KEYCODE_7)
+        put(9, KeyEvent.KEYCODE_8)
+        put(10, KeyEvent.KEYCODE_9)
+        put(11, KeyEvent.KEYCODE_0)
+        put(12, KeyEvent.KEYCODE_MINUS)
+        put(13, KeyEvent.KEYCODE_EQUALS)
+        put(14, KeyEvent.KEYCODE_DEL)
+        put(15, KeyEvent.KEYCODE_TAB)
+        put(16, KeyEvent.KEYCODE_Q)
+        put(17, KeyEvent.KEYCODE_W)
+        put(18, KeyEvent.KEYCODE_E)
+        put(19, KeyEvent.KEYCODE_R)
+        put(20, KeyEvent.KEYCODE_T)
+        put(21, KeyEvent.KEYCODE_Y)
+        put(22, KeyEvent.KEYCODE_U)
+        put(23, KeyEvent.KEYCODE_I)
+        put(24, KeyEvent.KEYCODE_O)
+        put(25, KeyEvent.KEYCODE_P)
+        put(26, KeyEvent.KEYCODE_LEFT_BRACKET)
+        put(27, KeyEvent.KEYCODE_RIGHT_BRACKET)
+        put(28, KeyEvent.KEYCODE_ENTER)
+        put(29, KeyEvent.KEYCODE_CTRL_LEFT)
+        put(30, KeyEvent.KEYCODE_A)
+        put(31, KeyEvent.KEYCODE_S)
+        put(32, KeyEvent.KEYCODE_D)
+        put(33, KeyEvent.KEYCODE_F)
+        put(34, KeyEvent.KEYCODE_G)
+        put(35, KeyEvent.KEYCODE_H)
+        put(36, KeyEvent.KEYCODE_J)
+        put(37, KeyEvent.KEYCODE_K)
+        put(38, KeyEvent.KEYCODE_L)
+        put(39, KeyEvent.KEYCODE_SEMICOLON)
+        put(40, KeyEvent.KEYCODE_APOSTROPHE)
+        put(41, KeyEvent.KEYCODE_GRAVE)
+        put(42, KeyEvent.KEYCODE_SHIFT_LEFT)
+        put(43, KeyEvent.KEYCODE_BACKSLASH)
+        put(44, KeyEvent.KEYCODE_Z)
+        put(45, KeyEvent.KEYCODE_X)
+        put(46, KeyEvent.KEYCODE_C)
+        put(47, KeyEvent.KEYCODE_V)
+        put(48, KeyEvent.KEYCODE_B)
+        put(49, KeyEvent.KEYCODE_N)
+        put(50, KeyEvent.KEYCODE_M)
+        put(51, KeyEvent.KEYCODE_COMMA)
+        put(52, KeyEvent.KEYCODE_PERIOD)
+        put(53, KeyEvent.KEYCODE_SLASH)
+        put(54, KeyEvent.KEYCODE_SHIFT_RIGHT)
+        put(56, KeyEvent.KEYCODE_ALT_LEFT)
+        put(57, KeyEvent.KEYCODE_SPACE)
+        put(58, KeyEvent.KEYCODE_CAPS_LOCK)
+        put(59, KeyEvent.KEYCODE_F1)
+        put(60, KeyEvent.KEYCODE_F2)
+        put(61, KeyEvent.KEYCODE_F3)
+        put(62, KeyEvent.KEYCODE_F4)
+        put(63, KeyEvent.KEYCODE_F5)
+        put(64, KeyEvent.KEYCODE_F6)
+        put(65, KeyEvent.KEYCODE_F7)
+        put(66, KeyEvent.KEYCODE_F8)
+        put(67, KeyEvent.KEYCODE_F9)
+        put(68, KeyEvent.KEYCODE_F10)
+        put(87, KeyEvent.KEYCODE_F11)
+        put(88, KeyEvent.KEYCODE_F12)
+        put(97, KeyEvent.KEYCODE_CTRL_RIGHT)
+        put(100, KeyEvent.KEYCODE_ALT_RIGHT)
+        put(103, KeyEvent.KEYCODE_DPAD_UP)
+        put(105, KeyEvent.KEYCODE_DPAD_LEFT)
+        put(106, KeyEvent.KEYCODE_DPAD_RIGHT)
+        put(108, KeyEvent.KEYCODE_DPAD_DOWN)
+        put(111, KeyEvent.KEYCODE_FORWARD_DEL)
+    }
+
+    fun toAndroidKeyCode(linuxCode: Int): Int = map.get(linuxCode, KeyEvent.KEYCODE_UNKNOWN)
+}

@@ -180,6 +180,24 @@ class InputRouter(
         return handled
     }
 
+
+    fun onRawRelativeMove(dx: Int, dy: Int) {
+        if (paused) return
+        val aimWidget = activeProfile?.widgets?.firstOrNull { it.type == WidgetType.AIM_PAD }
+        pointerController.handleRawDelta(dx.toFloat(), dy.toFloat(), aimWidget)
+    }
+
+    fun onRawMouseButton(linuxBtn: Int, isDown: Boolean) {
+        if (paused) return
+        val profile = activeProfile ?: return
+        val aimWidget = profile.widgets.firstOrNull { it.type == WidgetType.AIM_PAD }
+        val fireWidget = profile.widgets.firstOrNull { it.type == WidgetType.PRIMARY_FIRE }
+        when (linuxBtn) {
+            LinuxKeyCodeMap.BTN_LEFT -> pointerController.handleRawMouseButton(true, isDown, aimWidget, fireWidget)
+            LinuxKeyCodeMap.BTN_RIGHT -> pointerController.handleRawMouseButton(false, isDown, aimWidget, fireWidget)
+        }
+    }
+
     fun onCapturedPointerEvent(event: MotionEvent, isCapturedEvent: Boolean = true): Boolean {
         if (paused) return false
         val profile = activeProfile ?: return false

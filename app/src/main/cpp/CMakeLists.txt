@@ -5,6 +5,7 @@ add_library(
     gamyhub_uinput
     SHARED
     uinput_engine.cpp
+    evdev_monitor.cpp
     native_bridge.cpp
 )
 

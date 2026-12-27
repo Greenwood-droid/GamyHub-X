@@ -201,6 +201,108 @@ class PointerCaptureController(
         return true
     }
 
+
+    /**
+     * Entrée directe depuis le moniteur C++ evdev (zéro PointerCapture overlay, zéro gel).
+     */
+    fun handleRawDelta(rawDxIn: Float, rawDyIn: Float, aimWidget: MappingWidget?) {
+        if (!aimActive || aimWidget == null) return
+        val backend = backendProvider() ?: return
+        val w = screenWidthProvider().toFloat()
+        val h = screenHeightProvider().toFloat()
+
+        val cfg = aimWidget.aimConfig
+        var rawDx = rawDxIn
+        var rawDy = rawDyIn
+        if (abs(rawDx) < cfg.deadzone) rawDx = 0f
+        if (abs(rawDy) < cfg.deadzone) rawDy = 0f
+        if (rawDx == 0f && rawDy == 0f) return
+
+        val alpha = (1f - cfg.smoothing.coerceIn(0f, 0.92f))
+        smoothedDx += (rawDx - smoothedDx) * alpha
+        smoothedDy += (rawDy - smoothedDy) * alpha
+
+        val scaledDx = smoothedDx * cfg.sensitivityX
+        val scaledDy = smoothedDy * cfg.sensitivityY
+
+        when (aimWidget.aimMode) {
+            AimMode.RELATIVE -> {
+                if (!aimFingerDown) {
+                    virtualX = aimWidget.x * w
+                    virtualY = aimWidget.y * h
+                    aimFingerDown = backend.touchDown(SLOT_AIM, virtualX, virtualY)
+                }
+                val nextX = virtualX + scaledDx
+                val nextY = virtualY + scaledDy
+                val margin = cfg.resetMarginPx.coerceAtLeast(24f)
+
+                if (nextX <= margin || nextX >= w - margin || nextY <= margin || nextY >= h - margin) {
+                    backend.touchUp(SLOT_AIM)
+                    virtualX = aimWidget.x * w
+                    virtualY = aimWidget.y * h
+                    aimFingerDown = backend.touchDown(SLOT_AIM, virtualX, virtualY)
+                } else {
+                    virtualX = nextX
+                    virtualY = nextY
+                    backend.touchMove(SLOT_AIM, virtualX, virtualY)
+                }
+            }
+            AimMode.ABSOLUTE -> {
+                if (!aimFingerDown) {
+                    virtualX = (aimWidget.x * w).coerceIn(0f, w - 1f)
+                    virtualY = (aimWidget.y * h).coerceIn(0f, h - 1f)
+                    aimFingerDown = backend.touchDown(SLOT_AIM, virtualX, virtualY)
+                }
+                virtualX = (virtualX + scaledDx).coerceIn(0f, w - 1f)
+                virtualY = (virtualY + scaledDy).coerceIn(0f, h - 1f)
+                backend.touchMove(SLOT_AIM, virtualX, virtualY)
+            }
+        }
+    }
+
+    fun handleRawMouseButton(
+        isPrimary: Boolean,
+        isDown: Boolean,
+        aimWidget: MappingWidget?,
+        primaryFireWidget: MappingWidget?
+    ) {
+        if (!aimActive || aimWidget == null) return
+        val backend = backendProvider() ?: return
+        val w = screenWidthProvider().toFloat()
+        val h = screenHeightProvider().toFloat()
+
+        if (isPrimary) {
+            if (isDown) {
+                val now = SystemClock.uptimeMillis()
+                if (aimWidget.secondaryFireMode == SecondaryFireMode.DOUBLE_TAP &&
+                    (now - lastTapUpTimeMs) in 1..260L
+                ) {
+                    triggerSecondaryDown(aimWidget, backend, w, h)
+                    return
+                }
+                val fx = (primaryFireWidget?.x ?: 0.84f) * w
+                val fy = (primaryFireWidget?.y ?: 0.74f) * h
+                primaryFireDown = backend.touchDown(SLOT_PRIMARY_FIRE, fx, fy)
+                if (aimWidget.secondaryFireMode == SecondaryFireMode.LONG_HOLD) {
+                    longHoldTriggered = false
+                    cancelLongHold()
+                    longHoldRunnable = Runnable {
+                        if (primaryFireDown && !longHoldTriggered) {
+                            longHoldTriggered = true
+                            triggerSecondaryDown(aimWidget, backend, w, h)
+                        }
+                    }
+                    handler.postDelayed(longHoldRunnable!!, aimWidget.secondaryFireHoldMs.coerceAtLeast(120L))
+                }
+            } else {
+                handlePrimaryRelease(backend)
+            }
+        } else {
+            if (isDown) triggerSecondaryDown(aimWidget, backend, w, h)
+            else triggerSecondaryUp(backend)
+        }
+    }
+
     private fun handlePrimaryPress(
         event: MotionEvent,
         aimWidget: MappingWidget,

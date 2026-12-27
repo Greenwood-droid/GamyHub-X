@@ -4,12 +4,12 @@ import com.gamyhub.x.util.AppLogger
 import kotlin.math.roundToInt
 
 /**
- * Mode Root (su / /dev/uinput via C++ NDK uinput).
- * Assure une latence quasi nulle et un multi-touch matériel Protocol B (10 slots).
+ * Mode Root (su / /dev/uinput + /dev/input/event* via C++ NDK).
+ * Injection matérielle multi-touch Protocol B (10 slots simultanés sur UN SEUL périphérique).
  */
 class RootUinputBackend : TouchBackend {
 
-    override val name: String = "Root (uinput C++ NDK)"
+    override val name: String = "Root (uinput + evdev C++ NDK)"
 
     override fun isAvailable(): Boolean {
         if (!NativeUinputBridge.isLibraryLoaded()) {
@@ -30,18 +30,20 @@ class RootUinputBackend : TouchBackend {
     override fun start(screenWidth: Int, screenHeight: Int): Boolean {
         if (!NativeUinputBridge.isLibraryLoaded()) return false
         runCatching {
-            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "chmod 666 /dev/uinput"))
+            val p = Runtime.getRuntime().exec(
+                arrayOf("su", "-c", "chmod 666 /dev/uinput /dev/input/event*")
+            )
             val exit = p.waitFor()
             if (exit != 0) {
                 val err = p.errorStream.bufferedReader().readText().trim()
-                AppLogger.w("Root", "chmod 666 /dev/uinput exit=$exit err=$err")
+                AppLogger.w("Root", "chmod uinput/event* exit=$exit err=$err")
             }
         }.onFailure {
-            AppLogger.e("Root", "chmod /dev/uinput threw", it)
+            AppLogger.e("Root", "chmod uinput/event* threw", it)
         }
         val ok = NativeUinputBridge.nativeOpen(screenWidth, screenHeight)
         if (!ok) {
-            AppLogger.e("Root", "nativeOpen(/dev/uinput, ${screenWidth}x${screenHeight}) returned false (check SELinux/root)")
+            AppLogger.e("Root", "nativeOpen(/dev/uinput, ${screenWidth}x${screenHeight}) returned false")
         } else {
             AppLogger.i("Root", "uinput virtual touch opened (${screenWidth}x${screenHeight})")
         }
@@ -50,8 +52,9 @@ class RootUinputBackend : TouchBackend {
 
     override fun stop() {
         if (NativeUinputBridge.isLibraryLoaded()) {
+            NativeUinputBridge.nativeStopEvdev()
             NativeUinputBridge.nativeClose()
-            AppLogger.i("Root", "uinput virtual touch closed")
+            AppLogger.i("Root", "uinput + evdev closed")
         }
     }
 

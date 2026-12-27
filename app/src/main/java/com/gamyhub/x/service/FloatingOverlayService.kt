@@ -37,7 +37,11 @@ import com.gamyhub.x.data.MappingWidget
 import com.gamyhub.x.data.SecondaryFireMode
 import com.gamyhub.x.data.SwipeDirection
 import com.gamyhub.x.data.WidgetType
+import com.gamyhub.x.engine.EvdevCallback
+import com.gamyhub.x.engine.NativeUinputBridge
+import com.gamyhub.x.engine.RootUinputBackend
 import com.gamyhub.x.input.InputRouter
+import com.gamyhub.x.input.LinuxKeyCodeMap
 import com.gamyhub.x.util.AppLogger
 import kotlin.math.abs
 
@@ -66,6 +70,32 @@ class FloatingOverlayService : Service() {
 
     private var editorVisible = false
     private var aimModeActive = false
+    private var evdevActive = false
+
+    private val evdevCallback = object : EvdevCallback {
+        override fun onNativeKey(linuxCode: Int, value: Int) {
+            val androidCode = LinuxKeyCodeMap.toAndroidKeyCode(linuxCode)
+            if (androidCode == KeyEvent.KEYCODE_UNKNOWN) return
+            val action = if (value == 1) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+            handler.post {
+                val ev = KeyEvent(action, androidCode)
+                inputRouter.onKeyEvent(ev)
+            }
+        }
+
+        override fun onNativeRel(dx: Int, dy: Int) {
+            handler.post {
+                inputRouter.onRawRelativeMove(dx, dy)
+            }
+        }
+
+        override fun onNativeBtn(linuxBtn: Int, value: Int) {
+            val isDown = value == 1
+            handler.post {
+                inputRouter.onRawMouseButton(linuxBtn, isDown)
+            }
+        }
+    }
     private var currentProfile: KeyProfile? = null
 
     private val usagePollRunnable = object : Runnable {
@@ -103,6 +133,12 @@ class FloatingOverlayService : Service() {
         val (w, h) = app.backendManager.getScreenMetrics()
         val ok = app.backendManager.startActiveBackend(w, h)
         AppLogger.i("Overlay", "Service started, backendReady=$ok (${w}x${h})")
+        if (ok && app.backendManager.activeBackend is RootUinputBackend) {
+            evdevActive = NativeUinputBridge.nativeStartEvdev(evdevCallback)
+            val devCount = if (evdevActive) NativeUinputBridge.nativeEvdevDeviceCount() else 0
+            AppLogger.i("Evdev", "evdevActive=$evdevActive devices=$devCount")
+            syncEvdevGrabState()
+        }
 
         val initial = app.profileRepository.getById(app.settings.activeProfileId)
             ?: app.profileRepository.getAll().firstOrNull()
@@ -110,7 +146,9 @@ class FloatingOverlayService : Service() {
             loadProfile(initial)
         }
 
-        attachCaptureHostView()
+        if (!evdevActive) {
+            attachCaptureHostView()
+        }
         showFloatingBubble()
         handler.postDelayed(usagePollRunnable, 2500L)
     }
@@ -144,6 +182,21 @@ class FloatingOverlayService : Service() {
         }
     }
 
+    /**
+     * Contrôle EVIOCGRAB au niveau noyau Linux :
+     * - Éditeur ouvert OU Pause : rien n'est grab (clavier et souris 100% libres pour texte/menus)
+     * - En jeu, Aim OFF        : clavier grab (0 doublon), souris libre
+     * - En jeu, Aim ON         : clavier + souris/touchpad grab (caméra infinie + LMB + D-Pad unifiés)
+     */
+    private fun syncEvdevGrabState() {
+        if (!evdevActive) return
+        val paused = inputRouter.isPaused()
+        val grabKb = !paused && !editorVisible
+        val grabPtr = !paused && !editorVisible && aimModeActive
+        NativeUinputBridge.nativeSetEvdevGrab(grabKb, grabPtr)
+        AppLogger.i("Evdev", "grabKeyboard=$grabKb grabPointer=$grabPtr (paused=$paused editor=$editorVisible aim=$aimModeActive)")
+    }
+
     private fun togglePauseMode() {
         val next = !inputRouter.isPaused()
         inputRouter.setPaused(next)
@@ -152,6 +205,7 @@ class FloatingOverlayService : Service() {
             inputRouter.setAimModeActive(false)
             updateCaptureHostForAim(false)
         }
+        syncEvdevGrabState()
         updateBubbleText()
         Toast.makeText(
             this,
@@ -166,7 +220,11 @@ class FloatingOverlayService : Service() {
         }
         aimModeActive = !aimModeActive
         inputRouter.setAimModeActive(aimModeActive)
-        updateCaptureHostForAim(aimModeActive)
+        if (evdevActive) {
+            syncEvdevGrabState()
+        } else {
+            updateCaptureHostForAim(aimModeActive)
+        }
         updateBubbleText()
         AppLogger.i("Overlay", "toggleAimMode -> $aimModeActive")
         Toast.makeText(
@@ -420,6 +478,7 @@ class FloatingOverlayService : Service() {
     private fun showEditorOverlay() {
         if (editorOverlay != null) return
         editorVisible = true
+        syncEvdevGrabState()
         rebuildEditorOverlay()
     }
 
@@ -430,6 +489,7 @@ class FloatingOverlayService : Service() {
         }
         editorOverlay = null
         currentProfile?.let { app.profileRepository.upsert(it) }
+        syncEvdevGrabState()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -986,6 +1046,10 @@ class FloatingOverlayService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(usagePollRunnable)
+        if (evdevActive) {
+            NativeUinputBridge.nativeStopEvdev()
+            evdevActive = false
+        }
         inputRouter.releaseAll()
         app.backendManager.stop()
         hideEditorOverlay()
