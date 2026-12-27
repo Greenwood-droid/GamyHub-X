@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.GamyHubX" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/gh_bg</item>
+        <item name="android:statusBarColor">@color/gh_bg</item>
+        <item name="android:navigationBarColor">@color/gh_bg</item>
+        <item name="colorPrimary">@color/gh_accent</item>
+        <item name="colorAccent">@color/gh_accent</item>
+        <item name="android:textColorPrimary">@color/gh_text_primary</item>
+        <item name="android:textColorSecondary">@color/gh_text_secondary</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+</resources>
