@@ -17,6 +17,8 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
@@ -48,6 +50,10 @@ class FloatingOverlayService : Service() {
         const val EXTRA_PROFILE_ID = "profile_id"
         private const val CHANNEL_ID = "gamyhub_overlay_channel"
         private const val NOTIF_ID = 1001
+
+        @Volatile
+        var activeInputRouter: InputRouter? = null
+            private set
     }
 
     private lateinit var app: GamyHubApp
@@ -93,6 +99,7 @@ class FloatingOverlayService : Service() {
             onOverlayToggleRequested = { toggleEditorOverlay() },
             onPauseToggleRequested = { togglePauseMode() }
         )
+        activeInputRouter = inputRouter
 
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification())
@@ -100,6 +107,14 @@ class FloatingOverlayService : Service() {
         val (w, h) = app.backendManager.getScreenMetrics()
         val ok = app.backendManager.startActiveBackend(w, h)
         AppLogger.i("Overlay", "Service started, backendReady=$ok (${w}x${h})")
+        if (GamyHubAccessibilityService.instance == null) {
+            AppLogger.w("Overlay", "AccessibilityService is OFF: global keyboard capture requires enabling GamyHub X in Accessibility Settings!")
+            Toast.makeText(
+                this,
+                "Activez GamyHub X dans Accessibilité pour capter le clavier en jeu !",
+                Toast.LENGTH_LONG
+            ).show()
+        }
 
         val initial = app.profileRepository.getById(app.settings.activeProfileId)
             ?: app.profileRepository.getAll().firstOrNull()
@@ -178,6 +193,30 @@ class FloatingOverlayService : Service() {
      * - AIM ON  : MATCH_PARENT + focusable + touchable (indispensable pour PointerCapture sur Android / Bliss OS)
      * - AIM OFF : 1x1 + FLAG_NOT_TOUCHABLE (laisse tous les clics passer au jeu)
      */
+    /**
+     * Masque la barre de navigation (Accueil / Retour / Récents) et la barre de statut
+     * pour que l'overlay focusable ne sorte jamais le jeu du plein écran (API 30 à 37+).
+     */
+    private fun applyImmersiveMode(view: View) {
+        view.post {
+            runCatching {
+                val controller = view.windowInsetsController
+                controller?.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller?.hide(WindowInsets.Type.systemBars())
+            }
+            @Suppress("DEPRECATION")
+            view.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                )
+        }
+    }
+
     private fun updateCaptureHostForAim(active: Boolean) {
         val view = captureHostView ?: return
         val params = captureHostParams ?: return
@@ -185,27 +224,40 @@ class FloatingOverlayService : Service() {
             params.width = WindowManager.LayoutParams.MATCH_PARENT
             params.height = WindowManager.LayoutParams.MATCH_PARENT
             params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_FULLSCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            applyImmersiveMode(view)
             view.isFocusable = true
             view.isFocusableInTouchMode = true
             runCatching { windowManager.updateViewLayout(view, params) }
                 .onFailure { AppLogger.e("Overlay", "Failed to expand captureHost", it) }
 
-            handler.postDelayed({
+            handler.post {
                 if (aimModeActive) {
                     val focused = view.requestFocus()
-                    view.requestPointerCapture()
-                    AppLogger.i("Aim", "captureHost focused=$focused, pointerCapture requested")
+                    if (view.hasWindowFocus()) {
+                        view.requestPointerCapture()
+                    }
+                    AppLogger.i("Aim", "captureHost focused=$focused hasWindowFocus=${view.hasWindowFocus()}")
                 }
-            }, 60L)
+            }
         } else {
             runCatching { view.releasePointerCapture() }
             params.width = 1
             params.height = 1
             params.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_FULLSCREEN
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            applyImmersiveMode(view)
             runCatching { windowManager.updateViewLayout(view, params) }
                 .onFailure { AppLogger.e("Overlay", "Failed to shrink captureHost", it) }
         }
@@ -237,7 +289,7 @@ class FloatingOverlayService : Service() {
             size,
             size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -312,6 +364,22 @@ class FloatingOverlayService : Service() {
     private fun attachCaptureHostView() {
         if (captureHostView != null) return
         val host = object : View(this) {
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                AppLogger.i("Aim", "captureHost onWindowFocusChanged=$hasWindowFocus aim=$aimModeActive")
+                if (hasWindowFocus) {
+                    applyImmersiveMode(this)
+                    if (aimModeActive) {
+                        requestPointerCapture()
+                    }
+                }
+            }
+
+            override fun onPointerCaptureChange(hasCapture: Boolean) {
+                super.onPointerCaptureChange(hasCapture)
+                AppLogger.i("Aim", "onPointerCaptureChange hasCapture=$hasCapture")
+            }
+
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 return if (inputRouter.onKeyEvent(event)) true else super.dispatchKeyEvent(event)
             }
@@ -341,15 +409,23 @@ class FloatingOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_FULLSCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
 
         captureHostView = host
         captureHostParams = params
-        runCatching { windowManager.addView(host, params) }
+        runCatching {
+            windowManager.addView(host, params)
+            applyImmersiveMode(host)
+        }
             .onFailure { AppLogger.e("Overlay", "Failed to add captureHost", it) }
     }
 
@@ -554,11 +630,19 @@ class FloatingOverlayService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_FULLSCREEN,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         editorOverlay = root
-        runCatching { windowManager.addView(root, params) }
+        runCatching {
+            windowManager.addView(root, params)
+            applyImmersiveMode(root)
+        }
     }
 
     private fun showProfileShortcutsDialog(profile: KeyProfile) {
@@ -886,6 +970,7 @@ class FloatingOverlayService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(usagePollRunnable)
+        activeInputRouter = null
         inputRouter.releaseAll()
         app.backendManager.stop()
         hideEditorOverlay()
