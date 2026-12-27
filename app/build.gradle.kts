@@ -12,8 +12,8 @@ android {
         applicationId = "com.gamyhub.x"
         minSdk = 30
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.0.0"
+        versionCode = 10
+        versionName = "2.2.0"
 
         ndk {
             abiFilters += listOf("x86_64", "x86", "arm64-v8a", "armeabi-v7a")

@@ -143,7 +143,9 @@ void EvdevMonitor::stop() {
 void EvdevMonitor::setGrabState(bool grabKeyboard, bool grabPointer) {
     wantGrabKeyboard_.store(grabKeyboard);
     wantGrabPointer_.store(grabPointer);
-    grabDirty_.store(true);
+    std::lock_guard<std::mutex> lock(mutex_);
+    updateGrabsLocked();
+    grabDirty_.store(false);
 }
 
 void EvdevMonitor::updateGrabsLocked() {
@@ -178,6 +180,7 @@ void EvdevMonitor::workerLoop() {
 
     while (running_.load()) {
         if (grabDirty_.exchange(false)) {
+            std::lock_guard<std::mutex> lock(mutex_);
             updateGrabsLocked();
         }
 

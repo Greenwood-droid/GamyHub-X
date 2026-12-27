@@ -74,13 +74,7 @@ class FloatingOverlayService : Service() {
 
     private val evdevCallback = object : EvdevCallback {
         override fun onNativeKey(linuxCode: Int, value: Int) {
-            val androidCode = LinuxKeyCodeMap.toAndroidKeyCode(linuxCode)
-            if (androidCode == KeyEvent.KEYCODE_UNKNOWN) return
-            val action = if (value == 1) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
-            handler.post {
-                val ev = KeyEvent(action, androidCode)
-                inputRouter.onKeyEvent(ev)
-            }
+            // Clavier géré exclusivement par captureHostView.dispatchKeyEvent (canal v1.0 exact)
         }
 
         override fun onNativeRel(dx: Int, dy: Int) {
@@ -146,9 +140,7 @@ class FloatingOverlayService : Service() {
             loadProfile(initial)
         }
 
-        if (!evdevActive) {
-            attachCaptureHostView()
-        }
+        attachCaptureHostView()
         showFloatingBubble()
         handler.postDelayed(usagePollRunnable, 2500L)
     }
@@ -191,7 +183,7 @@ class FloatingOverlayService : Service() {
     private fun syncEvdevGrabState() {
         if (!evdevActive) return
         val paused = inputRouter.isPaused()
-        val grabKb = !paused && !editorVisible
+        val grabKb = false
         val grabPtr = !paused && !editorVisible && aimModeActive
         NativeUinputBridge.nativeSetEvdevGrab(grabKb, grabPtr)
         AppLogger.i("Evdev", "grabKeyboard=$grabKb grabPointer=$grabPtr (paused=$paused editor=$editorVisible aim=$aimModeActive)")
@@ -206,12 +198,35 @@ class FloatingOverlayService : Service() {
             updateCaptureHostForAim(false)
         }
         syncEvdevGrabState()
+        updateCaptureHostForPause(next)
         updateBubbleText()
         Toast.makeText(
             this,
             if (next) "GamyHub X PAUSE (clavier texte libre)" else "GamyHub X ACTIF",
             Toast.LENGTH_SHORT
         ).show()
+    }
+
+    private fun updateCaptureHostForPause(paused: Boolean) {
+        val view = captureHostView ?: return
+        val params = captureHostParams ?: return
+        params.width = 1
+        params.height = 1
+        params.flags = if (paused) {
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_FULLSCREEN
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_FULLSCREEN
+        }
+        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     private fun toggleAimMode() {

@@ -4,16 +4,19 @@ import android.util.SparseIntArray
 import android.view.KeyEvent
 
 /**
- * Table de correspondance rapide Linux evdev (input-event-codes.h) -> Android KeyEvent.KEYCODE_*.
- * Permet d'associer les événements bruts /dev/input/event* directement aux profils utilisateur.
+ * Table de correspondance complète Linux evdev (input-event-codes.h) -> Android KeyEvent.KEYCODE_*.
+ * Inclut la rangée numérique principale (0-9) ET le pavé numérique (KP0-KP9, +, -, *, /, Enter).
  */
 object LinuxKeyCodeMap {
     const val BTN_LEFT = 0x110
     const val BTN_RIGHT = 0x111
     const val BTN_MIDDLE = 0x112
+    const val BTN_SIDE = 0x113
+    const val BTN_EXTRA = 0x114
 
     private val map = SparseIntArray().apply {
         put(1, KeyEvent.KEYCODE_ESCAPE)
+        // Rangée numérique principale
         put(2, KeyEvent.KEYCODE_1)
         put(3, KeyEvent.KEYCODE_2)
         put(4, KeyEvent.KEYCODE_3)
@@ -67,6 +70,7 @@ object LinuxKeyCodeMap {
         put(52, KeyEvent.KEYCODE_PERIOD)
         put(53, KeyEvent.KEYCODE_SLASH)
         put(54, KeyEvent.KEYCODE_SHIFT_RIGHT)
+        put(55, KeyEvent.KEYCODE_NUMPAD_MULTIPLY)
         put(56, KeyEvent.KEYCODE_ALT_LEFT)
         put(57, KeyEvent.KEYCODE_SPACE)
         put(58, KeyEvent.KEYCODE_CAPS_LOCK)
@@ -80,14 +84,36 @@ object LinuxKeyCodeMap {
         put(66, KeyEvent.KEYCODE_F8)
         put(67, KeyEvent.KEYCODE_F9)
         put(68, KeyEvent.KEYCODE_F10)
+        put(69, KeyEvent.KEYCODE_NUM_LOCK)
+        // Pavé numérique complet (KP0..KP9)
+        put(71, KeyEvent.KEYCODE_NUMPAD_7)
+        put(72, KeyEvent.KEYCODE_NUMPAD_8)
+        put(73, KeyEvent.KEYCODE_NUMPAD_9)
+        put(74, KeyEvent.KEYCODE_NUMPAD_SUBTRACT)
+        put(75, KeyEvent.KEYCODE_NUMPAD_4)
+        put(76, KeyEvent.KEYCODE_NUMPAD_5)
+        put(77, KeyEvent.KEYCODE_NUMPAD_6)
+        put(78, KeyEvent.KEYCODE_NUMPAD_ADD)
+        put(79, KeyEvent.KEYCODE_NUMPAD_1)
+        put(80, KeyEvent.KEYCODE_NUMPAD_2)
+        put(81, KeyEvent.KEYCODE_NUMPAD_3)
+        put(82, KeyEvent.KEYCODE_NUMPAD_0)
+        put(83, KeyEvent.KEYCODE_NUMPAD_DOT)
         put(87, KeyEvent.KEYCODE_F11)
         put(88, KeyEvent.KEYCODE_F12)
+        put(96, KeyEvent.KEYCODE_NUMPAD_ENTER)
         put(97, KeyEvent.KEYCODE_CTRL_RIGHT)
+        put(98, KeyEvent.KEYCODE_NUMPAD_DIVIDE)
         put(100, KeyEvent.KEYCODE_ALT_RIGHT)
+        put(102, KeyEvent.KEYCODE_MOVE_HOME)
         put(103, KeyEvent.KEYCODE_DPAD_UP)
+        put(104, KeyEvent.KEYCODE_PAGE_UP)
         put(105, KeyEvent.KEYCODE_DPAD_LEFT)
         put(106, KeyEvent.KEYCODE_DPAD_RIGHT)
+        put(107, KeyEvent.KEYCODE_MOVE_END)
         put(108, KeyEvent.KEYCODE_DPAD_DOWN)
+        put(109, KeyEvent.KEYCODE_PAGE_DOWN)
+        put(110, KeyEvent.KEYCODE_INSERT)
         put(111, KeyEvent.KEYCODE_FORWARD_DEL)
     }
 

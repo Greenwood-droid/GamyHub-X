@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -48,6 +49,7 @@ private:
     static bool isOurVirtualDevice(int fd);
 
     std::vector<InputFd> devices_;
+    std::mutex mutex_;
     std::thread worker_;
     std::atomic<bool> running_{false};
     std::atomic<bool> wantGrabKeyboard_{false};
