@@ -24,6 +24,13 @@ enum class SecondaryFireMode {
     KEY
 }
 
+enum class SwipeDirection {
+    UP,
+    DOWN,
+    LEFT,
+    RIGHT
+}
+
 enum class WidgetType {
     TAP,
     DPAD,
@@ -69,13 +76,17 @@ data class MappingWidget(
     // Coordonnées normalisées [0..1] pour portabilité entre Bliss OS / mobiles / résolutions
     var x: Float = 0.5f,
     var y: Float = 0.5f,
-    // Pour SWIPE (point d'arrivée)
-    var endX: Float = 0.7f,
+    // Facteur de taille visuelle du bouton (0.5 .. 2.2)
+    var scale: Float = 1.0f,
+    // Pour SWIPE : direction relative à la position du bouton + distance normalisée + durée
+    var swipeDirection: SwipeDirection = SwipeDirection.RIGHT,
+    var swipeDistance: Float = 0.22f,
+    var endX: Float = 0.72f,
     var endY: Float = 0.5f,
     var durationMs: Long = 160L,
     // Pour DPAD (rayon normalisé relatif à min(w,h))
     var radius: Float = 0.14f,
-    // Touche principale (TAP, SWIPE, MACRO_TURBO, AIM_PAD toggle, etc.)
+    // Touche principale (TAP, SWIPE, MACRO_TURBO, PRIMARY_FIRE, etc.)
     var keyCode: Int = KeyEvent.KEYCODE_UNKNOWN,
     // Touches D-Pad 100% personnalisables (ex: ZQSD, WASD, Flèches...)
     var keyUp: Int = KeyEvent.KEYCODE_W,
@@ -95,12 +106,30 @@ data class MappingWidget(
     var secondaryFireX: Float = 0.9f,
     var secondaryFireY: Float = 0.6f
 ) {
+    /**
+     * Calcule la trajectoire finale du swipe par rapport à la position (x, y) du bouton
+     * pour qu'un glissement Droite aille toujours vers la droite, Gauche vers la gauche, etc.
+     */
+    fun computeSwipeEnd(): Pair<Float, Float> {
+        val d = swipeDistance.coerceIn(0.05f, 0.75f)
+        val (tx, ty) = when (swipeDirection) {
+            SwipeDirection.RIGHT -> (x + d) to y
+            SwipeDirection.LEFT -> (x - d) to y
+            SwipeDirection.UP -> x to (y - d)
+            SwipeDirection.DOWN -> x to (y + d)
+        }
+        return tx.coerceIn(0.02f, 0.98f) to ty.coerceIn(0.02f, 0.98f)
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("type", type.name)
         put("label", label)
         put("x", x.toDouble())
         put("y", y.toDouble())
+        put("scale", scale.toDouble())
+        put("swipeDirection", swipeDirection.name)
+        put("swipeDistance", swipeDistance.toDouble())
         put("endX", endX.toDouble())
         put("endY", endY.toDouble())
         put("durationMs", durationMs)
@@ -127,13 +156,17 @@ data class MappingWidget(
             val typeStr = obj.optString("type", WidgetType.TAP.name)
             val aimStr = obj.optString("aimMode", AimMode.RELATIVE.name)
             val secStr = obj.optString("secondaryFireMode", SecondaryFireMode.DOUBLE_TAP.name)
+            val dirStr = obj.optString("swipeDirection", SwipeDirection.RIGHT.name)
             return MappingWidget(
                 id = obj.optString("id", UUID.randomUUID().toString()),
                 type = runCatching { WidgetType.valueOf(typeStr) }.getOrDefault(WidgetType.TAP),
                 label = obj.optString("label", ""),
                 x = obj.optDouble("x", 0.5).toFloat(),
                 y = obj.optDouble("y", 0.5).toFloat(),
-                endX = obj.optDouble("endX", 0.7).toFloat(),
+                scale = obj.optDouble("scale", 1.0).toFloat().coerceIn(0.5f, 2.2f),
+                swipeDirection = runCatching { SwipeDirection.valueOf(dirStr) }.getOrDefault(SwipeDirection.RIGHT),
+                swipeDistance = obj.optDouble("swipeDistance", 0.22).toFloat().coerceIn(0.05f, 0.75f),
+                endX = obj.optDouble("endX", 0.72).toFloat(),
                 endY = obj.optDouble("endY", 0.5).toFloat(),
                 durationMs = obj.optLong("durationMs", 160L),
                 radius = obj.optDouble("radius", 0.14).toFloat(),
@@ -164,15 +197,17 @@ data class KeyProfile(
     var packageName: String,
     var toggleAimKeyCode: Int = KeyEvent.KEYCODE_F1,
     var toggleOverlayKeyCode: Int = KeyEvent.KEYCODE_F2,
+    var togglePauseKeyCode: Int = KeyEvent.KEYCODE_F3,
     var widgets: MutableList<MappingWidget> = mutableListOf()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
-        put("schemaVersion", 1)
+        put("schemaVersion", 2)
         put("id", id)
         put("name", name)
         put("packageName", packageName)
         put("toggleAimKeyCode", toggleAimKeyCode)
         put("toggleOverlayKeyCode", toggleOverlayKeyCode)
+        put("togglePauseKeyCode", togglePauseKeyCode)
         put("widgets", JSONArray().apply {
             widgets.forEach { put(it.toJson()) }
         })
@@ -192,6 +227,7 @@ data class KeyProfile(
                 packageName = obj.optString("packageName", ""),
                 toggleAimKeyCode = obj.optInt("toggleAimKeyCode", KeyEvent.KEYCODE_F1),
                 toggleOverlayKeyCode = obj.optInt("toggleOverlayKeyCode", KeyEvent.KEYCODE_F2),
+                togglePauseKeyCode = obj.optInt("togglePauseKeyCode", KeyEvent.KEYCODE_F3),
                 widgets = list
             )
         }
@@ -201,6 +237,7 @@ data class KeyProfile(
             packageName = packageName,
             toggleAimKeyCode = KeyEvent.KEYCODE_F1,
             toggleOverlayKeyCode = KeyEvent.KEYCODE_F2,
+            togglePauseKeyCode = KeyEvent.KEYCODE_F3,
             widgets = mutableListOf(
                 MappingWidget(
                     type = WidgetType.DPAD,

@@ -1,5 +1,6 @@
 package com.gamyhub.x.engine
 
+import com.gamyhub.x.util.AppLogger
 import kotlin.math.roundToInt
 
 /**
@@ -11,27 +12,46 @@ class RootUinputBackend : TouchBackend {
     override val name: String = "Root (uinput C++ NDK)"
 
     override fun isAvailable(): Boolean {
-        if (!NativeUinputBridge.isLibraryLoaded()) return false
+        if (!NativeUinputBridge.isLibraryLoaded()) {
+            AppLogger.e("Root", "Native library libgamyhub_uinput.so failed to load")
+            return false
+        }
         return runCatching {
             val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
             val exit = process.waitFor()
+            AppLogger.i("Root", "su -c id exit=$exit")
             exit == 0
-        }.getOrDefault(false)
+        }.getOrElse {
+            AppLogger.e("Root", "su check failed", it)
+            false
+        }
     }
 
     override fun start(screenWidth: Int, screenHeight: Int): Boolean {
         if (!NativeUinputBridge.isLibraryLoaded()) return false
-        // Autorise l'écriture sur /dev/uinput via su afin que la lib C++ NDK puisse ouvrir le périphérique
         runCatching {
             val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "chmod 666 /dev/uinput"))
-            p.waitFor()
+            val exit = p.waitFor()
+            if (exit != 0) {
+                val err = p.errorStream.bufferedReader().readText().trim()
+                AppLogger.w("Root", "chmod 666 /dev/uinput exit=$exit err=$err")
+            }
+        }.onFailure {
+            AppLogger.e("Root", "chmod /dev/uinput threw", it)
         }
-        return NativeUinputBridge.nativeOpen(screenWidth, screenHeight)
+        val ok = NativeUinputBridge.nativeOpen(screenWidth, screenHeight)
+        if (!ok) {
+            AppLogger.e("Root", "nativeOpen(/dev/uinput, ${screenWidth}x${screenHeight}) returned false (check SELinux/root)")
+        } else {
+            AppLogger.i("Root", "uinput virtual touch opened (${screenWidth}x${screenHeight})")
+        }
+        return ok
     }
 
     override fun stop() {
         if (NativeUinputBridge.isLibraryLoaded()) {
             NativeUinputBridge.nativeClose()
+            AppLogger.i("Root", "uinput virtual touch closed")
         }
     }
 

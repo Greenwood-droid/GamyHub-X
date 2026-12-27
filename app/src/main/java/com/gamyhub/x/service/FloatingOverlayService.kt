@@ -33,8 +33,10 @@ import com.gamyhub.x.data.AimMode
 import com.gamyhub.x.data.KeyProfile
 import com.gamyhub.x.data.MappingWidget
 import com.gamyhub.x.data.SecondaryFireMode
+import com.gamyhub.x.data.SwipeDirection
 import com.gamyhub.x.data.WidgetType
 import com.gamyhub.x.input.InputRouter
+import com.gamyhub.x.util.AppLogger
 import kotlin.math.abs
 
 class FloatingOverlayService : Service() {
@@ -57,6 +59,7 @@ class FloatingOverlayService : Service() {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var editorOverlay: FrameLayout? = null
     private var captureHostView: View? = null
+    private var captureHostParams: WindowManager.LayoutParams? = null
 
     private var editorVisible = false
     private var aimModeActive = false
@@ -87,14 +90,16 @@ class FloatingOverlayService : Service() {
             screenWidthProvider = { resources.displayMetrics.widthPixels },
             screenHeightProvider = { resources.displayMetrics.heightPixels },
             onAimToggleRequested = { toggleAimMode() },
-            onOverlayToggleRequested = { toggleEditorOverlay() }
+            onOverlayToggleRequested = { toggleEditorOverlay() },
+            onPauseToggleRequested = { togglePauseMode() }
         )
 
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification())
 
         val (w, h) = app.backendManager.getScreenMetrics()
-        app.backendManager.startActiveBackend(w, h)
+        val ok = app.backendManager.startActiveBackend(w, h)
+        AppLogger.i("Overlay", "Service started, backendReady=$ok (${w}x${h})")
 
         val initial = app.profileRepository.getById(app.settings.activeProfileId)
             ?: app.profileRepository.getAll().firstOrNull()
@@ -102,8 +107,8 @@ class FloatingOverlayService : Service() {
             loadProfile(initial)
         }
 
-        showFloatingBubble()
         attachCaptureHostView()
+        showFloatingBubble()
         handler.postDelayed(usagePollRunnable, 2500L)
     }
 
@@ -136,20 +141,74 @@ class FloatingOverlayService : Service() {
         }
     }
 
-    private fun toggleAimMode() {
-        aimModeActive = !aimModeActive
-        inputRouter.setAimModeActive(aimModeActive)
-        captureHostView?.let { view ->
-            if (aimModeActive) {
-                view.isFocusable = true
-                view.isFocusableInTouchMode = true
-                view.requestFocus()
-                view.requestPointerCapture()
-            } else {
-                view.releasePointerCapture()
-            }
+    private fun togglePauseMode() {
+        val next = !inputRouter.isPaused()
+        inputRouter.setPaused(next)
+        if (next && aimModeActive) {
+            aimModeActive = false
+            inputRouter.setAimModeActive(false)
+            updateCaptureHostForAim(false)
         }
         updateBubbleText()
+        Toast.makeText(
+            this,
+            if (next) "GamyHub X PAUSE (clavier texte libre)" else "GamyHub X ACTIF",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun toggleAimMode() {
+        if (inputRouter.isPaused()) {
+            inputRouter.setPaused(false)
+        }
+        aimModeActive = !aimModeActive
+        inputRouter.setAimModeActive(aimModeActive)
+        updateCaptureHostForAim(aimModeActive)
+        updateBubbleText()
+        AppLogger.i("Overlay", "toggleAimMode -> $aimModeActive")
+        Toast.makeText(
+            this,
+            if (aimModeActive) "AIM ON (Souris/Touchpad verrouillés)" else "AIM OFF (Curseur libre)",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /**
+     * Redimensionne dynamiquement la fenêtre de capture :
+     * - AIM ON  : MATCH_PARENT + focusable + touchable (indispensable pour PointerCapture sur Android / Bliss OS)
+     * - AIM OFF : 1x1 + FLAG_NOT_TOUCHABLE (laisse tous les clics passer au jeu)
+     */
+    private fun updateCaptureHostForAim(active: Boolean) {
+        val view = captureHostView ?: return
+        val params = captureHostParams ?: return
+        if (active) {
+            params.width = WindowManager.LayoutParams.MATCH_PARENT
+            params.height = WindowManager.LayoutParams.MATCH_PARENT
+            params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+            view.isFocusable = true
+            view.isFocusableInTouchMode = true
+            runCatching { windowManager.updateViewLayout(view, params) }
+                .onFailure { AppLogger.e("Overlay", "Failed to expand captureHost", it) }
+
+            handler.postDelayed({
+                if (aimModeActive) {
+                    val focused = view.requestFocus()
+                    view.requestPointerCapture()
+                    AppLogger.i("Aim", "captureHost focused=$focused, pointerCapture requested")
+                }
+            }, 60L)
+        } else {
+            runCatching { view.releasePointerCapture() }
+            params.width = 1
+            params.height = 1
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+            runCatching { windowManager.updateViewLayout(view, params) }
+                .onFailure { AppLogger.e("Overlay", "Failed to shrink captureHost", it) }
+        }
     }
 
     private fun toggleEditorOverlay() {
@@ -168,17 +227,12 @@ class FloatingOverlayService : Service() {
         val bubble = TextView(this).apply {
             text = "GH"
             setTextColor(Color.parseColor("#0E1014"))
-            textSize = 12f
+            textSize = 11f
             gravity = Gravity.CENTER
             alpha = app.settings.bubbleOpacity
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#00D4AA"))
-                setStroke(2, Color.parseColor("#FFFFFF"))
-            }
         }
 
-        val size = (44 * resources.displayMetrics.density).toInt()
+        val size = (46 * resources.displayMetrics.density).toInt()
         val params = WindowManager.LayoutParams(
             size,
             size,
@@ -232,10 +286,29 @@ class FloatingOverlayService : Service() {
     }
 
     private fun updateBubbleText() {
-        bubbleView?.text = if (aimModeActive) "AIM" else "GH"
-        bubbleView?.alpha = app.settings.bubbleOpacity
+        val paused = inputRouter.isPaused()
+        bubbleView?.apply {
+            text = when {
+                paused -> "PAUSE"
+                aimModeActive -> "AIM"
+                else -> "GH"
+            }
+            alpha = app.settings.bubbleOpacity
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(
+                    when {
+                        paused -> Color.parseColor("#F5B041")
+                        aimModeActive -> Color.parseColor("#00D4AA")
+                        else -> Color.parseColor("#00A88A")
+                    }
+                )
+                setStroke(2, Color.parseColor("#FFFFFF"))
+            }
+        }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun attachCaptureHostView() {
         if (captureHostView != null) return
         val host = object : View(this) {
@@ -244,11 +317,22 @@ class FloatingOverlayService : Service() {
             }
 
             override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+                if (aimModeActive && inputRouter.onCapturedPointerEvent(event, isCapturedEvent = false)) {
+                    return true
+                }
                 return if (inputRouter.onGenericMotionEvent(event)) true else super.onGenericMotionEvent(event)
             }
+
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                if (aimModeActive && inputRouter.onCapturedPointerEvent(event, isCapturedEvent = false)) {
+                    return true
+                }
+                return super.onTouchEvent(event)
+            }
         }
+        host.setBackgroundColor(Color.TRANSPARENT)
         host.setOnCapturedPointerListener { _, event ->
-            inputRouter.onCapturedPointerEvent(event)
+            inputRouter.onCapturedPointerEvent(event, isCapturedEvent = true)
         }
 
         val params = WindowManager.LayoutParams(
@@ -256,7 +340,7 @@ class FloatingOverlayService : Service() {
             1,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -264,7 +348,9 @@ class FloatingOverlayService : Service() {
         }
 
         captureHostView = host
+        captureHostParams = params
         runCatching { windowManager.addView(host, params) }
+            .onFailure { AppLogger.e("Overlay", "Failed to add captureHost", it) }
     }
 
     private fun showEditorOverlay() {
@@ -299,12 +385,15 @@ class FloatingOverlayService : Service() {
         val w = dm.widthPixels.toFloat()
         val h = dm.heightPixels.toFloat()
 
-        // Barre d'outils compacte en haut
+        // Barre d'outils horizontale scrollable en haut
+        val toolbarScroll = android.widget.HorizontalScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#E6181B22"))
+        }
         val toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor("#E6181B22"))
             setPadding(16, 12, 16, 12)
         }
+        toolbarScroll.addView(toolbar)
 
         fun makeBarBtn(label: String, bg: String = "#222631", onClick: () -> Unit): Button {
             return Button(this).apply {
@@ -334,12 +423,27 @@ class FloatingOverlayService : Service() {
             rebuildEditorOverlay()
         })
         toolbar.addView(makeBarBtn("+ Swipe") {
-            profile.widgets.add(MappingWidget(type = WidgetType.SWIPE, label = "Swipe", keyCode = KeyEvent.KEYCODE_Q))
+            profile.widgets.add(
+                MappingWidget(
+                    type = WidgetType.SWIPE,
+                    label = "Swipe",
+                    keyCode = KeyEvent.KEYCODE_Q,
+                    swipeDirection = SwipeDirection.RIGHT,
+                    swipeDistance = 0.22f
+                )
+            )
             rebuildEditorOverlay()
         })
         toolbar.addView(makeBarBtn("+ Turbo") {
             profile.widgets.add(MappingWidget(type = WidgetType.MACRO_TURBO, label = "Turbo", keyCode = KeyEvent.KEYCODE_F))
             rebuildEditorOverlay()
+        })
+        toolbar.addView(makeBarBtn("Raccourcis", "#353B4E") {
+            showProfileShortcutsDialog(profile)
+        })
+        toolbar.addView(makeBarBtn(if (inputRouter.isPaused()) "REPRENDRE" else "PAUSE", "#8A5A12") {
+            hideEditorOverlay()
+            togglePauseMode()
         })
         toolbar.addView(makeBarBtn(if (aimModeActive) "AIM: ON" else "AIM: OFF", "#007A63") {
             hideEditorOverlay()
@@ -355,26 +459,35 @@ class FloatingOverlayService : Service() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
         )
-        root.addView(toolbar, toolbarParams)
+        root.addView(toolbarScroll, toolbarParams)
 
-        // Affichage et déplacement tactile des widgets
+        // Affichage et déplacement tactile des widgets avec support du scale individuel
         for (widget in profile.widgets) {
-            val sizePx = when (widget.type) {
-                WidgetType.DPAD -> (110 * dm.density).toInt()
-                WidgetType.AIM_PAD -> (96 * dm.density).toInt()
-                else -> (64 * dm.density).toInt()
+            val baseDp = when (widget.type) {
+                WidgetType.DPAD -> 110f
+                WidgetType.AIM_PAD -> 96f
+                else -> 64f
             }
+            val sizePx = (baseDp * widget.scale.coerceIn(0.5f, 2.2f) * dm.density).toInt()
 
             val badge = TextView(this).apply {
                 text = when (widget.type) {
                     WidgetType.DPAD -> "DPAD\n${keyName(widget.keyUp)}${keyName(widget.keyLeft)}${keyName(widget.keyDown)}${keyName(widget.keyRight)}"
                     WidgetType.AIM_PAD -> "AIM\n${if (widget.aimMode == AimMode.RELATIVE) "REL" else "ABS"}"
-                    WidgetType.SWIPE -> "SWIPE\n${keyName(widget.keyCode)}"
+                    WidgetType.SWIPE -> {
+                        val arrow = when (widget.swipeDirection) {
+                            SwipeDirection.UP -> "↑"
+                            SwipeDirection.DOWN -> "↓"
+                            SwipeDirection.LEFT -> "←"
+                            SwipeDirection.RIGHT -> "→"
+                        }
+                        "SWIPE $arrow\n${keyName(widget.keyCode)}"
+                    }
                     WidgetType.MACRO_TURBO -> "TURBO\n${keyName(widget.keyCode)}"
                     WidgetType.PRIMARY_FIRE -> "FIRE\nLMB"
                     WidgetType.TAP -> "${widget.label.ifBlank { "TAP" }}\n${keyName(widget.keyCode)}"
                 }
-                textSize = 10f
+                textSize = (10f * widget.scale.coerceIn(0.8f, 1.35f))
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#F2F4F8"))
                 background = GradientDrawable().apply {
@@ -384,6 +497,7 @@ class FloatingOverlayService : Service() {
                             WidgetType.AIM_PAD -> Color.parseColor("#6600D4AA")
                             WidgetType.DPAD -> Color.parseColor("#88222631")
                             WidgetType.PRIMARY_FIRE -> Color.parseColor("#99FF5A65")
+                            WidgetType.SWIPE -> Color.parseColor("#883A5FCD")
                             else -> Color.parseColor("#AA181B22")
                         }
                     )
@@ -447,6 +561,55 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.addView(root, params) }
     }
 
+    private fun showProfileShortcutsDialog(profile: KeyProfile) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 24, 36, 24)
+            setBackgroundColor(Color.parseColor("#181B22"))
+        }
+
+        fun addShortcutRow(label: String, current: Int, onBound: (Int) -> Unit) {
+            container.addView(TextView(this).apply {
+                text = label
+                setTextColor(Color.parseColor("#9BA3B4"))
+                setPadding(0, 12, 0, 4)
+            })
+            val btn = Button(this).apply {
+                text = "Touche : ${keyName(current)} (Cliquer pour changer)"
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#222631"))
+                setOnClickListener {
+                    promptKeyCapture(label) { code ->
+                        onBound(code)
+                        text = "Touche : ${keyName(code)}"
+                    }
+                }
+            }
+            container.addView(btn)
+        }
+
+        addShortcutRow("Toggle Aim (Caméra libre)", profile.toggleAimKeyCode) {
+            profile.toggleAimKeyCode = it
+        }
+        addShortcutRow("Pause / Reprendre (Clavier texte)", profile.togglePauseKeyCode) {
+            profile.togglePauseKeyCode = it
+        }
+        addShortcutRow("Ouvrir / Fermer l'éditeur Overlay", profile.toggleOverlayKeyCode) {
+            profile.toggleOverlayKeyCode = it
+        }
+
+        val dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Raccourcis du profil")
+            .setView(container)
+            .setPositiveButton("Enregistrer") { _, _ ->
+                app.profileRepository.upsert(profile)
+                Toast.makeText(this, "Raccourcis enregistrés", Toast.LENGTH_SHORT).show()
+            }
+            .create()
+        dlg.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dlg.show()
+    }
+
     private fun showWidgetConfigDialog(profile: KeyProfile, widget: MappingWidget) {
         val scroll = ScrollView(this)
         val container = LinearLayout(this).apply {
@@ -462,6 +625,33 @@ class FloatingOverlayService : Service() {
                 setTextColor(Color.parseColor("#F2F4F8"))
                 setPadding(0, 14, 0, 6)
             })
+        }
+
+        fun addSlider(parent: LinearLayout, label: String, initial: Int, max: Int, onChange: (Int) -> Unit) {
+            val tv = TextView(this).apply {
+                text = "$label: $initial"
+                setTextColor(Color.parseColor("#9BA3B4"))
+            }
+            val sb = SeekBar(this).apply {
+                this.max = max
+                progress = initial.coerceIn(0, max)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) {
+                        tv.text = "$label: $p"
+                        onChange(p)
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            }
+            parent.addView(tv)
+            parent.addView(sb)
+        }
+
+        // Taille du bouton réglable pour TOUS les widgets
+        addLabel("Taille du bouton")
+        addSlider(container, "Échelle (%)", (widget.scale * 100).toInt(), 220) {
+            widget.scale = (it / 100f).coerceIn(0.5f, 2.2f)
         }
 
         when (widget.type) {
@@ -485,15 +675,14 @@ class FloatingOverlayService : Service() {
                 }
                 container.addView(rg)
 
-                addLabel("Secondary Fire (Touchpad)")
+                addLabel("Tir secondaire (Touchpad)")
                 val secGroup = RadioGroup(this)
-                val modes = listOf(
+                listOf(
                     SecondaryFireMode.DOUBLE_TAP to "Double-Tap",
-                    SecondaryFireMode.LONG_HOLD to "Long Hold",
-                    SecondaryFireMode.KEY to "Keyboard Key",
-                    SecondaryFireMode.NONE to "None"
-                )
-                modes.forEach { (mode, label) ->
+                    SecondaryFireMode.LONG_HOLD to "Clic maintenu",
+                    SecondaryFireMode.KEY to "Touche clavier",
+                    SecondaryFireMode.NONE to "Aucun"
+                ).forEach { (mode, label) ->
                     val rb = RadioButton(this).apply {
                         text = label
                         setTextColor(Color.WHITE)
@@ -504,7 +693,6 @@ class FloatingOverlayService : Service() {
                 }
                 container.addView(secGroup)
 
-                // Menu Avancé masqué par défaut pour garder l'interface simple
                 val advContainer = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     visibility = View.GONE
@@ -522,70 +710,109 @@ class FloatingOverlayService : Service() {
                 container.addView(toggleAdv)
                 container.addView(advContainer)
 
-                fun addSlider(label: String, initial: Int, max: Int, onChange: (Int) -> Unit) {
-                    val tv = TextView(this).apply {
-                        text = "$label: $initial"
-                        setTextColor(Color.parseColor("#9BA3B4"))
-                    }
-                    val sb = SeekBar(this).apply {
-                        this.max = max
-                        progress = initial
-                        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                            override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) {
-                                tv.text = "$label: $p"
-                                onChange(p)
-                            }
-                            override fun onStartTrackingTouch(s: SeekBar?) {}
-                            override fun onStopTrackingTouch(s: SeekBar?) {}
-                        })
-                    }
-                    advContainer.addView(tv)
-                    advContainer.addView(sb)
-                }
-
-                addSlider("Sens X (x0.1)", (widget.aimConfig.sensitivityX * 10).toInt(), 50) {
+                addSlider(advContainer, "Sens X (x0.1)", (widget.aimConfig.sensitivityX * 10).toInt(), 50) {
                     widget.aimConfig.sensitivityX = it / 10f
                 }
-                addSlider("Sens Y (x0.1)", (widget.aimConfig.sensitivityY * 10).toInt(), 50) {
+                addSlider(advContainer, "Sens Y (x0.1)", (widget.aimConfig.sensitivityY * 10).toInt(), 50) {
                     widget.aimConfig.sensitivityY = it / 10f
                 }
-                addSlider("Deadzone (x0.1)", (widget.aimConfig.deadzone * 10).toInt(), 30) {
+                addSlider(advContainer, "Deadzone (x0.1)", (widget.aimConfig.deadzone * 10).toInt(), 30) {
                     widget.aimConfig.deadzone = it / 10f
                 }
-                addSlider("Smoothing (%)", (widget.aimConfig.smoothing * 100).toInt(), 90) {
+                addSlider(advContainer, "Smoothing (%)", (widget.aimConfig.smoothing * 100).toInt(), 90) {
                     widget.aimConfig.smoothing = it / 100f
                 }
             }
             WidgetType.DPAD -> {
-                addLabel("D-Pad Keys (Click & press any key)")
+                addLabel("Touches D-Pad (Cliquez puis pressez une touche)")
                 fun addKeyBinder(label: String, current: Int, onBound: (Int) -> Unit) {
                     val btn = Button(this).apply {
                         text = "$label: ${keyName(current)}"
                         setTextColor(Color.WHITE)
                         setBackgroundColor(Color.parseColor("#222631"))
-                        setOnClickListener { promptKeyCapture(label) { code ->
-                            onBound(code)
-                            text = "$label: ${keyName(code)}"
-                        } }
+                        setOnClickListener {
+                            promptKeyCapture(label) { code ->
+                                onBound(code)
+                                text = "$label: ${keyName(code)}"
+                            }
+                        }
                     }
                     container.addView(btn)
                 }
-                addKeyBinder("UP", widget.keyUp) { widget.keyUp = it }
-                addKeyBinder("DOWN", widget.keyDown) { widget.keyDown = it }
-                addKeyBinder("LEFT", widget.keyLeft) { widget.keyLeft = it }
-                addKeyBinder("RIGHT", widget.keyRight) { widget.keyRight = it }
-                addKeyBinder("WALK/SLOW", widget.keyWalk) { widget.keyWalk = it }
+                addKeyBinder("HAUT", widget.keyUp) { widget.keyUp = it }
+                addKeyBinder("BAS", widget.keyDown) { widget.keyDown = it }
+                addKeyBinder("GAUCHE", widget.keyLeft) { widget.keyLeft = it }
+                addKeyBinder("DROITE", widget.keyRight) { widget.keyRight = it }
+                addKeyBinder("MARCHE LENTE", widget.keyWalk) { widget.keyWalk = it }
+            }
+            WidgetType.SWIPE -> {
+                addLabel("Touche du Swipe")
+                val keyBtn = Button(this).apply {
+                    text = "Touche: ${keyName(widget.keyCode)} (Cliquer pour changer)"
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor("#222631"))
+                    setOnClickListener {
+                        promptKeyCapture("SWIPE") { code ->
+                            widget.keyCode = code
+                            text = "Touche: ${keyName(code)}"
+                        }
+                    }
+                }
+                container.addView(keyBtn)
+
+                addLabel("Direction du doigt sur l'écran")
+                val dirGroup = RadioGroup(this)
+                listOf(
+                    SwipeDirection.RIGHT to "Droite → (glisse vers la droite)",
+                    SwipeDirection.LEFT to "Gauche ← (glisse vers la gauche)",
+                    SwipeDirection.UP to "Haut ↑ (glisse vers le haut)",
+                    SwipeDirection.DOWN to "Bas ↓ (glisse vers le bas)"
+                ).forEach { (dir, label) ->
+                    val rb = RadioButton(this).apply {
+                        text = label
+                        setTextColor(Color.WHITE)
+                        isChecked = widget.swipeDirection == dir
+                        setOnClickListener { widget.swipeDirection = dir }
+                    }
+                    dirGroup.addView(rb)
+                }
+                container.addView(dirGroup)
+
+                addSlider(container, "Distance (% écran)", (widget.swipeDistance * 100).toInt(), 65) {
+                    widget.swipeDistance = (it / 100f).coerceIn(0.05f, 0.75f)
+                }
+                addSlider(container, "Durée (ms)", widget.durationMs.toInt(), 500) {
+                    widget.durationMs = it.toLong().coerceAtLeast(40L)
+                }
+            }
+            WidgetType.MACRO_TURBO -> {
+                addLabel("Touche Turbo")
+                val btn = Button(this).apply {
+                    text = "Touche: ${keyName(widget.keyCode)} (Cliquer pour changer)"
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor("#222631"))
+                    setOnClickListener {
+                        promptKeyCapture("TURBO") { code ->
+                            widget.keyCode = code
+                            text = "Touche: ${keyName(code)}"
+                        }
+                    }
+                }
+                container.addView(btn)
+                addSlider(container, "Délai entre tirs (ms)", widget.repeatDelayMs.toInt(), 300) {
+                    widget.repeatDelayMs = it.toLong().coerceAtLeast(25L)
+                }
             }
             else -> {
-                addLabel("Key Binding")
+                addLabel("Touche assignée")
                 val btn = Button(this).apply {
-                    text = "Key: ${keyName(widget.keyCode)} (Press to change)"
+                    text = "Touche: ${keyName(widget.keyCode)} (Cliquer pour changer)"
                     setTextColor(Color.WHITE)
                     setBackgroundColor(Color.parseColor("#222631"))
                     setOnClickListener {
                         promptKeyCapture(widget.label.ifBlank { widget.type.name }) { code ->
                             widget.keyCode = code
-                            text = "Key: ${keyName(code)}"
+                            text = "Touche: ${keyName(code)}"
                         }
                     }
                 }
@@ -600,7 +827,7 @@ class FloatingOverlayService : Service() {
                 app.profileRepository.upsert(profile)
                 rebuildEditorOverlay()
             }
-            .setNegativeButton("Delete") { _, _ ->
+            .setNegativeButton("Supprimer") { _, _ ->
                 profile.widgets.removeAll { it.id == widget.id }
                 app.profileRepository.upsert(profile)
                 rebuildEditorOverlay()
@@ -612,13 +839,13 @@ class FloatingOverlayService : Service() {
 
     private fun promptKeyCapture(target: String, onCaptured: (Int) -> Unit) {
         val tv = TextView(this).apply {
-            text = "Press any keyboard or gamepad key for $target..."
+            text = "Pressez n'importe quelle touche clavier/manette pour $target..."
             setPadding(40, 40, 40, 40)
             setTextColor(Color.WHITE)
         }
         val dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setView(tv)
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Annuler", null)
             .create()
         dlg.setOnKeyListener { _, keyCode, event ->
             if (event.action == KeyEvent.ACTION_DOWN) {
@@ -664,6 +891,7 @@ class FloatingOverlayService : Service() {
         hideEditorOverlay()
         bubbleView?.let { runCatching { windowManager.removeView(it) } }
         captureHostView?.let { runCatching { windowManager.removeView(it) } }
+        AppLogger.i("Overlay", "Service stopped")
         super.onDestroy()
     }
 }

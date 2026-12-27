@@ -8,24 +8,21 @@ import com.gamyhub.x.data.KeyProfile
 import com.gamyhub.x.data.SecondaryFireMode
 import com.gamyhub.x.data.WidgetType
 import com.gamyhub.x.engine.TouchBackend
+import com.gamyhub.x.util.AppLogger
 import kotlin.math.hypot
 import kotlin.math.min
 
 /**
  * Routeur d'entrées clavier / souris / manette -> actions multi-touch strictes.
- * Allocation des slots :
- *  - Slot 0 : Caméra (Aim Pad)
- *  - Slot 1 : Tir principal (Clic gauche)
- *  - Slot 2 : D-Pad / Joystick virtuel
- *  - Slots 3..7 : Tap simple, Swipe, Macro/Turbo
- *  - Slot 8 : Tir secondaire / Zoom
+ * Supporte aussi un mode PAUSE (pour saisir du texte avec le clavier normalement).
  */
 class InputRouter(
     private val backendProvider: () -> TouchBackend?,
     private val screenWidthProvider: () -> Int,
     private val screenHeightProvider: () -> Int,
     private val onAimToggleRequested: () -> Unit,
-    private val onOverlayToggleRequested: () -> Unit
+    private val onOverlayToggleRequested: () -> Unit,
+    private val onPauseToggleRequested: () -> Unit
 ) {
     companion object {
         const val SLOT_DPAD = 2
@@ -40,6 +37,7 @@ class InputRouter(
     )
 
     private var activeProfile: KeyProfile? = null
+    private var paused = false
     private val pressedKeys = mutableSetOf<Int>()
     private val widgetSlots = mutableMapOf<String, Int>()
     private val turboRunnables = mutableMapOf<String, Runnable>()
@@ -48,15 +46,38 @@ class InputRouter(
     fun setProfile(profile: KeyProfile?) {
         releaseAll()
         activeProfile = profile
+        if (profile != null) {
+            AppLogger.i("Router", "Loaded profile '${profile.name}' (${profile.widgets.size} widgets)")
+        }
     }
 
     fun getProfile(): KeyProfile? = activeProfile
+
+    fun isPaused(): Boolean = paused
+
+    fun setPaused(pause: Boolean) {
+        if (paused == pause) return
+        paused = pause
+        if (paused) {
+            releaseAll()
+        }
+        AppLogger.i("Router", "Mapper paused=$paused")
+    }
 
     fun onKeyEvent(event: KeyEvent): Boolean {
         val profile = activeProfile ?: return false
         val code = event.keyCode
         val isDown = event.action == KeyEvent.ACTION_DOWN
         val isUp = event.action == KeyEvent.ACTION_UP
+
+        // Touche de pause toujours active (même quand le mapper est en pause)
+        if (isDown && event.repeatCount == 0 && code == profile.togglePauseKeyCode) {
+            onPauseToggleRequested()
+            return true
+        }
+
+        // Quand le mapper est en pause, laisse passer 100% du clavier pour taper du texte
+        if (paused) return false
 
         // Raccourcis globaux (toggle caméra libre & ouverture/fermeture overlay)
         if (isDown && event.repeatCount == 0) {
@@ -71,7 +92,6 @@ class InputRouter(
         }
 
         if (isDown && event.repeatCount > 0) {
-            // Consomme les répétitions des touches mappées pour éviter toute fuite vers le jeu
             return isKeyMapped(code, profile)
         }
 
@@ -109,7 +129,20 @@ class InputRouter(
                 }
                 WidgetType.SWIPE -> {
                     if (code == widget.keyCode && isDown && backend != null) {
-                        performSwipe(widget.id, widget.x * w, widget.y * h, widget.endX * w, widget.endY * h, widget.durationMs, backend)
+                        val (endXNorm, endYNorm) = widget.computeSwipeEnd()
+                        AppLogger.i(
+                            "Swipe",
+                            "dir=${widget.swipeDirection} (${widget.x},${widget.y}) -> ($endXNorm,$endYNorm) ${widget.durationMs}ms"
+                        )
+                        performSwipe(
+                            widget.id,
+                            widget.x * w,
+                            widget.y * h,
+                            endXNorm * w,
+                            endYNorm * h,
+                            widget.durationMs,
+                            backend
+                        )
                         handled = true
                     } else if (code == widget.keyCode) {
                         handled = true
@@ -147,15 +180,17 @@ class InputRouter(
         return handled
     }
 
-    fun onCapturedPointerEvent(event: MotionEvent): Boolean {
+    fun onCapturedPointerEvent(event: MotionEvent, isCapturedEvent: Boolean = true): Boolean {
+        if (paused) return false
         val profile = activeProfile ?: return false
         val aimWidget = profile.widgets.firstOrNull { it.type == WidgetType.AIM_PAD }
         val fireWidget = profile.widgets.firstOrNull { it.type == WidgetType.PRIMARY_FIRE }
-        return pointerController.handleCapturedMotion(event, aimWidget, fireWidget)
+        return pointerController.handleCapturedMotion(event, aimWidget, fireWidget, isCapturedEvent)
     }
 
     // Support évolutif pour les manettes (joysticks / gâchettes)
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (paused) return false
         val profile = activeProfile ?: return false
         val backend = backendProvider() ?: return false
         val dpad = profile.widgets.firstOrNull { it.type == WidgetType.DPAD } ?: return false
@@ -201,7 +236,6 @@ class InputRouter(
 
         if (dx == 0f && dy == 0f) {
             if (dpadDown) {
-                // Retour fluide au centre puis relâchement
                 backend.touchMove(SLOT_DPAD, cx, cy)
                 backend.touchUp(SLOT_DPAD)
                 dpadDown = false
@@ -233,7 +267,7 @@ class InputRouter(
         backend: TouchBackend
     ) {
         val slot = acquireSlot(widgetId) ?: return
-        val steps = 8
+        val steps = 10
         val stepDelay = (durationMs / steps).coerceAtLeast(10L)
         backend.touchDown(slot, startX, startY)
         for (i in 1..steps) {
@@ -289,7 +323,10 @@ class InputRouter(
     }
 
     private fun isKeyMapped(code: Int, profile: KeyProfile): Boolean {
-        if (code == profile.toggleAimKeyCode || code == profile.toggleOverlayKeyCode) return true
+        if (code == profile.toggleAimKeyCode ||
+            code == profile.toggleOverlayKeyCode ||
+            code == profile.togglePauseKeyCode
+        ) return true
         return profile.widgets.any { w ->
             w.keyCode == code ||
                 (w.type == WidgetType.DPAD && (

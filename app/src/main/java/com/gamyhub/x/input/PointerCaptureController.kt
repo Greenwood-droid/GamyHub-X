@@ -8,13 +8,14 @@ import com.gamyhub.x.data.AimMode
 import com.gamyhub.x.data.MappingWidget
 import com.gamyhub.x.data.SecondaryFireMode
 import com.gamyhub.x.engine.TouchBackend
+import com.gamyhub.x.util.AppLogger
 import kotlin.math.abs
 
 /**
  * Contrôleur avancé de PointerCapture pour touchpad de PC portable et souris.
  *
- * - Mode RELATIF (défaut) : utilise AXIS_RELATIVE_X / AXIS_RELATIVE_Y avec
- *   réinitialisation infinie du doigt virtuel avant d'atteindre les bords de l'écran.
+ * - Mode RELATIF (défaut) : utilise AXIS_RELATIVE_X / AXIS_RELATIVE_Y (ou delta entre deux positions
+ *   si le touchpad/système n'émet pas AXIS_RELATIVE) avec réinitialisation infinie du doigt virtuel.
  * - Mode DIRECT / ABSOLU : suivi direct des coordonnées X/Y sans réinitialisation.
  */
 class PointerCaptureController(
@@ -36,6 +37,11 @@ class PointerCaptureController(
     private var smoothedDx = 0f
     private var smoothedDy = 0f
 
+    // Fallback delta quand PointerCapture n'est pas actif sur un touchpad/Bliss OS
+    private var hasLastRawPos = false
+    private var lastRawX = 0f
+    private var lastRawY = 0f
+
     private var primaryFireDown = false
     private var secondaryFireDown = false
 
@@ -47,6 +53,7 @@ class PointerCaptureController(
     fun setAimActive(active: Boolean, aimWidget: MappingWidget?) {
         if (aimActive == active) return
         aimActive = active
+        hasLastRawPos = false
         if (!active) {
             releaseAimAndButtons()
         } else if (aimWidget != null) {
@@ -56,6 +63,7 @@ class PointerCaptureController(
             virtualY = aimWidget.y * h
             smoothedDx = 0f
             smoothedDy = 0f
+            AppLogger.i("Aim", "Aim mode ON (mode=${aimWidget.aimMode}, start=${virtualX.toInt()},${virtualY.toInt()})")
         }
     }
 
@@ -64,7 +72,8 @@ class PointerCaptureController(
     fun handleCapturedMotion(
         event: MotionEvent,
         aimWidget: MappingWidget?,
-        primaryFireWidget: MappingWidget?
+        primaryFireWidget: MappingWidget?,
+        isCapturedEvent: Boolean = true
     ): Boolean {
         if (!aimActive || aimWidget == null) return false
         val backend = backendProvider() ?: return false
@@ -94,32 +103,52 @@ class PointerCaptureController(
                 }
             }
             MotionEvent.ACTION_DOWN -> {
-                // Support fallback pour touchpads sans BUTTON_PRIMARY distinct
-                if ((event.buttonState and MotionEvent.BUTTON_PRIMARY) != 0) {
+                if ((event.buttonState and MotionEvent.BUTTON_PRIMARY) != 0 || !isCapturedEvent) {
                     handlePrimaryPress(event, aimWidget, primaryFireWidget, backend, w, h)
+                    lastRawX = event.rawX
+                    lastRawY = event.rawY
+                    hasLastRawPos = true
                     return true
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                hasLastRawPos = false
                 if (primaryFireDown) {
                     handlePrimaryRelease(backend)
                 }
+                return true
             }
         }
 
-        // Calcul du mouvement caméra selon le mode choisi (RELATIF vs ABSOLU)
-        val isRelativeSource = (event.source and InputDevice.SOURCE_MOUSE_RELATIVE) != 0 ||
+        val isMove = (event.source and InputDevice.SOURCE_MOUSE_RELATIVE) != 0 ||
             event.actionMasked == MotionEvent.ACTION_MOVE ||
             event.actionMasked == MotionEvent.ACTION_HOVER_MOVE
 
-        if (!isRelativeSource) return false
+        if (!isMove) return false
 
         val cfg = aimWidget.aimConfig
         var rawDx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
         var rawDy = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+
         if (rawDx == 0f && rawDy == 0f) {
-            rawDx = event.x
-            rawDy = event.y
+            if (isCapturedEvent && (event.source and InputDevice.SOURCE_MOUSE_RELATIVE) != 0) {
+                rawDx = event.x
+                rawDy = event.y
+            } else {
+                // Fallback pour événements hover / drag non capturés : calcule un vrai delta relatif
+                val curX = event.rawX
+                val curY = event.rawY
+                if (!hasLastRawPos) {
+                    lastRawX = curX
+                    lastRawY = curY
+                    hasLastRawPos = true
+                    return true
+                }
+                rawDx = curX - lastRawX
+                rawDy = curY - lastRawY
+                lastRawX = curX
+                lastRawY = curY
+            }
         }
 
         // Zone morte anti-tremblement
@@ -132,8 +161,8 @@ class PointerCaptureController(
 
         // Lissage exponentiel ajustable
         val alpha = (1f - cfg.smoothing.coerceIn(0f, 0.92f))
-        smoothedDx = smoothedDx + (rawDx - smoothedDx) * alpha
-        smoothedDy = smoothedDy + (rawDy - smoothedDy) * alpha
+        smoothedDx += (rawDx - smoothedDx) * alpha
+        smoothedDy += (rawDy - smoothedDy) * alpha
 
         val scaledDx = smoothedDx * cfg.sensitivityX
         val scaledDy = smoothedDy * cfg.sensitivityY
@@ -149,7 +178,6 @@ class PointerCaptureController(
                 val nextY = virtualY + scaledDy
                 val margin = cfg.resetMarginPx.coerceAtLeast(24f)
 
-                // Réinitialisation infinie du doigt virtuel avant de toucher le bord de l'écran
                 if (nextX <= margin || nextX >= w - margin || nextY <= margin || nextY >= h - margin) {
                     backend.touchUp(SLOT_AIM)
                     virtualX = aimWidget.x * w
@@ -162,7 +190,6 @@ class PointerCaptureController(
                 }
             }
             AimMode.ABSOLUTE -> {
-                // Suivi direct des coordonnées sans réinitialisation
                 if (!aimFingerDown) {
                     virtualX = (aimWidget.x * w).coerceIn(0f, w - 1f)
                     virtualY = (aimWidget.y * h).coerceIn(0f, h - 1f)
@@ -257,6 +284,7 @@ class PointerCaptureController(
         primaryFireDown = false
         secondaryFireDown = false
         longHoldTriggered = false
+        hasLastRawPos = false
         smoothedDx = 0f
         smoothedDy = 0f
     }

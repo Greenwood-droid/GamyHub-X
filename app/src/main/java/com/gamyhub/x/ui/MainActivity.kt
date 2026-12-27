@@ -1,6 +1,8 @@
 package com.gamyhub.x.ui
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
@@ -9,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -27,6 +30,7 @@ import com.gamyhub.x.data.KeyProfile
 import com.gamyhub.x.service.FloatingOverlayService
 import com.gamyhub.x.service.GamyHubAccessibilityService
 import com.gamyhub.x.service.GameDetector
+import com.gamyhub.x.util.AppLogger
 
 class MainActivity : AppCompatActivity() {
 
@@ -43,6 +47,21 @@ class MainActivity : AppCompatActivity() {
             }
             Toast.makeText(this, "Export OK", Toast.LENGTH_SHORT).show()
         }.onFailure {
+            AppLogger.e("Export", "Profile export failed", it)
+            Toast.makeText(this, "Export failed: ${it.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val exportLogsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(AppLogger.readAll().toByteArray(Charsets.UTF_8))
+            }
+            Toast.makeText(this, "Logs exportés", Toast.LENGTH_SHORT).show()
+        }.onFailure {
             Toast.makeText(this, "Export failed: ${it.message}", Toast.LENGTH_LONG).show()
         }
     }
@@ -58,6 +77,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Imported $count profile(s)", Toast.LENGTH_SHORT).show()
             renderDashboard()
         }.onFailure {
+            AppLogger.e("Import", "Profile import failed", it)
             Toast.makeText(this, "Import failed: ${it.message}", Toast.LENGTH_LONG).show()
         }
     }
@@ -97,7 +117,6 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(subtitleText(getString(R.string.setup_title), 20f))
         rootContainer.addView(bodyText(getString(R.string.setup_subtitle)))
 
-        // Sélecteur de langue dès le premier écran
         rootContainer.addView(sectionHeader(getString(R.string.language_label)))
         val langGroup = RadioGroup(this)
         val langOptions = listOf(
@@ -120,7 +139,6 @@ class MainActivity : AppCompatActivity() {
         }
         rootContainer.addView(card(langGroup))
 
-        // Sélecteur de backend d'injection tactile
         rootContainer.addView(sectionHeader(getString(R.string.backend_label)))
         val backendGroup = RadioGroup(this)
         val backendOptions = listOf(
@@ -158,13 +176,22 @@ class MainActivity : AppCompatActivity() {
     private fun renderDashboard() {
         rootContainer.removeAllViews()
 
-        // En-tête
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         headerRow.addView(titleText(getString(R.string.app_name), 26f, "#00D4AA").apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        headerRow.addView(Button(this).apply {
+            text = "Logs"
+            setTextColor(Color.parseColor("#F5B041"))
+            setBackgroundColor(Color.parseColor("#222631"))
+            setOnClickListener { showLogsDialog() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = 8 }
         })
         headerRow.addView(Button(this).apply {
             text = getString(R.string.btn_settings)
@@ -177,7 +204,6 @@ class MainActivity : AppCompatActivity() {
         val selectedBackend = app.backendManager.selectBackend()
         rootContainer.addView(bodyText("Backend: ${selectedBackend.name} (${app.settings.backendMode.name})"))
 
-        // Contrôles Overlay
         val overlayRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         overlayRow.addView(actionButton(getString(R.string.btn_open_overlay), "#00D4AA", "#0E1014") {
             if (!Settings.canDrawOverlays(this)) {
@@ -199,7 +225,6 @@ class MainActivity : AppCompatActivity() {
         })
         rootContainer.addView(overlayRow)
 
-        // Permissions
         rootContainer.addView(sectionHeader(getString(R.string.btn_permissions)))
         val permCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         permCard.addView(permissionRow(
@@ -222,7 +247,6 @@ class MainActivity : AppCompatActivity() {
         })
         rootContainer.addView(card(permCard))
 
-        // Opacité de la bulle flottante
         val opLabel = bodyText("Bubble opacity: ${(app.settings.bubbleOpacity * 100).toInt()}%")
         val opSlider = SeekBar(this).apply {
             max = 85
@@ -243,7 +267,6 @@ class MainActivity : AppCompatActivity() {
             addView(opSlider)
         }))
 
-        // Import / Export JSON
         val jsonRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         jsonRow.addView(actionButton(getString(R.string.btn_export_json), "#222631", "#F2F4F8") {
             exportAllLauncher.launch("gamyhub_x_profiles.json")
@@ -257,7 +280,6 @@ class MainActivity : AppCompatActivity() {
         })
         rootContainer.addView(jsonRow)
 
-        // Profils de jeux
         rootContainer.addView(sectionHeader(getString(R.string.profiles_title)))
         rootContainer.addView(actionButton("+ ${getString(R.string.btn_create_profile)}", "#222631", "#00D4AA") {
             showAppPickerDialog()
@@ -273,12 +295,49 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showLogsDialog() {
+        val logText = AppLogger.readAll()
+        val scroll = ScrollView(this)
+        val tv = TextView(this).apply {
+            text = logText
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E0E6F0"))
+            setBackgroundColor(Color.parseColor("#0E1014"))
+            setPadding(24, 24, 24, 24)
+            setTextIsSelectable(true)
+        }
+        scroll.addView(tv)
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Journal de diagnostic (Logs)")
+            .setView(scroll)
+            .setPositiveButton("Copier") { _, _ ->
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("GamyHub X Logs", logText))
+                Toast.makeText(this, "Logs copiés", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Exporter .txt") { _, _ ->
+                exportLogsLauncher.launch("gamyhub_x_logs.txt")
+            }
+            .setNegativeButton("Effacer") { _, _ ->
+                AppLogger.clear()
+                Toast.makeText(this, "Logs effacés", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
     private fun profileCard(profile: KeyProfile): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         box.addView(subtitleText(profile.name, 16f))
-        box.addView(bodyText("${profile.packageName} • ${profile.widgets.size} widgets"))
+        box.addView(
+            bodyText(
+                "${profile.packageName} • ${profile.widgets.size} widgets\n" +
+                    "Aim: ${shortKey(profile.toggleAimKeyCode)} | Pause: ${shortKey(profile.togglePauseKeyCode)} | Overlay: ${shortKey(profile.toggleOverlayKeyCode)}"
+            )
+        )
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(actionButton(getString(R.string.btn_launch_game), "#00D4AA", "#0E1014") {
@@ -308,6 +367,9 @@ class MainActivity : AppCompatActivity() {
         box.addView(actions)
         return card(box)
     }
+
+    private fun shortKey(code: Int): String =
+        if (code == KeyEvent.KEYCODE_UNKNOWN) "?" else KeyEvent.keyCodeToString(code).removePrefix("KEYCODE_")
 
     private fun showAppPickerDialog() {
         val pm = packageManager
